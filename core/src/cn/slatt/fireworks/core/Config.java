@@ -6,7 +6,7 @@ import java.nio.file.Path;
 import java.util.List;
 import org.bukkit.configuration.file.YamlConfiguration;
 
-record Config(int port, int maxRockets, int maxPerTick, int patternDotsPerTick, double viewDistance,
+record Config(int port, int publicPort, String publicAddress, String webUser, int maxRockets, int maxPerTick, int patternDotsPerTick, double viewDistance,
               double softMspt, double hardMspt,
               boolean broadcast, String prefix, List<Integer> countdown, boolean midnight) {
     private static final String DEFAULT = """
@@ -14,6 +14,12 @@ record Config(int port, int maxRockets, int maxPerTick, int patternDotsPerTick, 
 
         # 网页编辑器端口，只监听本机 127.0.0.1
         web-port: 8766
+        # 对外访问（HTTPS）。两项都填才开启，填 0 或留空就关闭
+        # web-public-port 是服务器上监听的端口，web-public-address 是浏览器里实际输入的“域名或IP:外部端口”
+        web-public-port: 0
+        web-public-address: ""
+        # 对外访问的登录账号。密码写进同目录的 web-password.txt 再重载，插件存成哈希后会删掉这个文件
+        web-user: admin
 
         # 同时存在的火箭上限
         max-rockets: 150
@@ -47,7 +53,8 @@ record Config(int port, int maxRockets, int maxPerTick, int patternDotsPerTick, 
         } catch (org.bukkit.configuration.InvalidConfigurationException e) {
             throw new IOException("config.yml 格式错误", e);
         }
-        return new Config(y.getInt("web-port", 8766), y.getInt("max-rockets", 150),
+        return new Config(y.getInt("web-port", 8766), y.getInt("web-public-port", 0),
+            y.getString("web-public-address", "").strip(), y.getString("web-user", "admin").strip(), y.getInt("max-rockets", 150),
             Math.max(Show.MAX_GIANT, y.getInt("max-per-tick", 24)), y.getInt("pattern-dots-per-tick", 200),
             y.getDouble("view-distance", 128), y.getDouble("soft-mspt", 35), y.getDouble("hard-mspt", 45),
             y.getBoolean("broadcast", true), y.getString("prefix", "<gold>[Jinkra Firework]</gold>"),

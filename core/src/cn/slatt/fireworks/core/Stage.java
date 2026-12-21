@@ -23,6 +23,8 @@ import org.bukkit.Color;
 import org.bukkit.FireworkEffect;
 import org.bukkit.Location;
 import org.bukkit.Particle;
+import org.bukkit.Sound;
+import org.bukkit.SoundCategory;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Firework;
@@ -36,6 +38,7 @@ import org.bukkit.util.Vector;
 /** 播放引擎：按真实时间推进演出，并执行数量上限和降级。除注明外都在主线程调用。 */
 final class Stage {
     private static final String TAG = "jinkrafireworks";
+    private static final Color NIGHT = Color.fromRGB(0x05070f);
 
     private final Scope scope;
     private final Store store;
@@ -469,7 +472,7 @@ final class Stage {
 
     /** 粒子图案：每个点先飞入，再停留或旋转，最后飞出。每个点只在需要时发送一次，由客户端负责移动。 */
     private final class PatternShow {
-        private static final int STILL_TICKS = 40, SPIN_TICKS = 10, OVERLAP = 4;
+        private static final int STILL_TICKS = 40, SPIN_TICKS = 10, OVERLAP = 4, STEP = 4, TWINKLE_TICKS = 6;
         private final Run run;
         private final Event event;
         private final Shell shell;
@@ -479,6 +482,7 @@ final class Stage {
         private final int[] due, stage;
         private final double cosLean, sinLean;
         private int cursor;
+        private boolean boomed;
 
         PatternShow(Run run, Event event) {
             this.run = run;
@@ -487,7 +491,7 @@ final class Stage {
             this.center = run.world(event.from());
             this.enter = Math.max(1, (int) Math.round(shell.enter() * 20));
             this.holdEnd = enter + (int) Math.round((shell.reveal() + shell.hold()) * 20);
-            this.end = holdEnd + (shell.to().isEmpty() ? 0 : 10);
+            this.end = holdEnd + (shell.out() != null ? (int) Math.ceil(shell.exit() * 20) : shell.to().isEmpty() ? 0 : 10);
             int n = shell.dots().size();
             this.due = new int[n];
             this.stage = new int[n];
@@ -499,9 +503,60 @@ final class Stage {
         /** 第 t tick 时第 i 个点的位置。飞入期间就按落点时刻的角度计算，衔接处不会跳。 */
         private Location at(int i, double t) {
             Show.Dot d = shell.dots().get(i);
-            double a = Math.toRadians(shell.spin() * Math.max(0, t - enter) / 20), c = Math.cos(a), s = Math.sin(a);
+            double a = Math.toRadians(shell.spin() * Math.max(0, t - (shell.in() == null ? enter : 0)) / 20), c = Math.cos(a), s = Math.sin(a);
             double x = d.x() * c - d.z() * s, z = d.x() * s + d.z() * c;
-            return world(new Vec(x, d.y() * cosLean - z * sinLean, d.y() * sinLean + z * cosLean));
+            double grow = shell.in() == Show.In.BURST ? 1 - Math.pow(1 - Math.clamp((t - start(i)) / enter, 0, 1), 3) : 1, fall = 0;
+            if (shell.out() == Show.Out.FALL) {
+                double v = Math.clamp(leave(i, t), 0, 1);
+                fall = shell.drop() * Math.pow(v, 1.6);
+                grow *= 1 + 0.12 * v;
+            }
+            return world(new Vec(x * grow, (d.y() * cosLean - z * sinLean) * grow - fall, (d.y() * sinLean + z * cosLean) * grow));
+        }
+
+        /** 每个点固定的参差值，0 到 1。网页预览用同一公式。 */
+        private static double vary(int i) {
+            return ((i * 7) % 10) / 9.0;
+        }
+
+        private int start(int i) {
+            return (int) (shell.reveal() * 20 * i / shell.dots().size());
+        }
+
+        /** 退场进度，1 表示已经熄灭。各点熄灭的时间略有先后。 */
+        private double leave(int i, double t) {
+            return (t - holdEnd) / (shell.exit() * 20 * (0.7 + 0.3 * vary(i)));
+        }
+
+        /** 第 t tick 时的亮度。粒子不能半透明，靠压暗颜色融进夜空。 */
+        private double glow(int i, double t) {
+            double k = 1;
+            if (shell.in() == Show.In.FADE) {
+                double late = 0.45 * vary(i);
+                k = Math.clamp(((t - start(i)) / enter - late) / (1 - late), 0, 1);
+            }
+            double v = Math.clamp(leave(i, t), 0, 1);
+            return shell.out() == null ? k : k * (shell.out() == Show.Out.FALL ? 1 - v * v : 1 - v);
+        }
+
+        private static Color mix(Color a, Color b, double k) {
+            return Color.fromRGB((int) (a.getRed() + (b.getRed() - a.getRed()) * k),
+                (int) (a.getGreen() + (b.getGreen() - a.getGreen()) * k), (int) (a.getBlue() + (b.getBlue() - a.getBlue()) * k));
+        }
+
+        /** 内置进出场的一小段：从现在的位置飞到 STEP tick 之后的位置，返回下一段的时刻。 */
+        private int hop(int i, int t, Color color, List<Player> viewers) {
+            double glow = glow(i, t + STEP / 2.0);
+            if (glow <= 0.04) return t + STEP / 2;
+            boolean bursting = shell.in() == Show.In.BURST && t < holdEnd;
+            if (bursting) color = mix(Color.WHITE, color, Math.min(1, 3.0 * (t - start(i)) / enter));
+            else if (shell.twinkle() && t >= holdEnd) {
+                if (Math.random() < 0.4) return t + STEP;
+                if (Math.random() < 0.3) color = Color.WHITE;
+            }
+            light(viewers, at(i, t), at(i, t + STEP), shell.streak() ? STEP * 3 : STEP + 2, mix(NIGHT, color, glow),
+                shell.streak() ? 3 : 2, shell.streak() ? 0.3 : 0.12);
+            return t + STEP;
         }
 
         private Location world(Vec v) {
@@ -516,6 +571,13 @@ final class Stage {
             List<Player> viewers = audience.near(center, event);
             if (viewers.isEmpty()) return false;
             boolean leaving = t >= holdEnd;
+            if (shell.boom() && !boomed) {
+                boomed = true;
+                for (Player p : viewers) {
+                    p.playSound(p, Sound.ENTITY_LIGHTNING_BOLT_THUNDER, SoundCategory.AMBIENT, 1, 0.6f);
+                    p.playSound(p, Sound.ENTITY_GENERIC_EXPLODE, SoundCategory.AMBIENT, 1, 0.5f);
+                }
+            }
             for (int k = 0; k < n; k++) {
                 int i = (cursor + k) % n;
                 if (left[0] <= 0) {
@@ -523,7 +585,15 @@ final class Stage {
                     break;
                 }
                 Color color = Color.fromRGB(shell.dots().get(i).color());
-                if (leaving) {
+                if (leaving && shell.out() != null) {
+                    // 渐隐途中 due 可能还停在停留段，从退场开始重新排，并错开到不同 tick
+                    if (stage[i] != 2) {
+                        stage[i] = 2;
+                        due[i] = holdEnd + i % STEP;
+                    }
+                    if (t < due[i] || leave(i, t) >= 1) continue;
+                    due[i] = hop(i, t, color, viewers);
+                } else if (leaving) {
                     if (stage[i] == 2 || shell.to().isEmpty()) continue;
                     stage[i] = 2;
                     // 长短略有参差，散开时更自然
@@ -531,7 +601,15 @@ final class Stage {
                     light(viewers, at(i, holdEnd), world(shell.to().get(i)), life, color, 2, 0.12);
                 } else if (t < due[i]) {
                     continue;
-                } else if (stage[i] == 0) {
+                } else if (shell.in() != null && t < start(i) + enter) {
+                    due[i] = Math.min(hop(i, t, color, viewers), shell.hold() > 0 ? start(i) + enter : Integer.MAX_VALUE);
+                } else if (shell.in() != null && shell.hold() <= 0) {
+                    due[i] = Integer.MAX_VALUE;
+                } else if (shell.twinkle() && (shell.in() != null || stage[i] != 0)) {
+                    due[i] = t + TWINKLE_TICKS;
+                    if (Math.random() < 0.45) continue;
+                    light(viewers, at(i, t), at(i, t + TWINKLE_TICKS), TWINKLE_TICKS, Math.random() < 0.35 ? Color.WHITE : color, 1, 0.05);
+                } else if (stage[i] == 0 && shell.in() == null) {
                     stage[i] = 1;
                     int life = Math.max(1, enter - (t - due[i]));
                     Location from = shell.from().isEmpty() ? center : world(shell.from().get(i));

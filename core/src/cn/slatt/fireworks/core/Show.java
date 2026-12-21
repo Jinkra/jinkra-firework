@@ -31,10 +31,19 @@ record Show(String id, String name, Map<String, Shell> shells, Map<String, Vec> 
      * from/to 是每个点飞入前、飞出后的位置（与 dots 同单位），enter/exit 是对应秒数。
      * spin 是绕竖轴每秒转多少度，lean 是整体前倾角度，reveal 是所有点依次出现的总秒数。
      * tail 是升空火箭的彩色尾迹颜色，null 表示没有。
+     * in/out 是内置的出场和退场方式，不为 null 时不用 from/to；drop 是垂落距离（图案高度的倍数）。
+     * streak 让飞行中的点拖出光丝，twinkle 让停留和垂落的点随机闪烁，boom 在成形开始时加低沉的爆炸声。
      */
     record Shell(Kind kind, List<Burst> bursts, double flight, double height,
                  double radius, int count, boolean ring, double size, double hold, List<Dot> dots, boolean glyph, double write, Integer tail,
-                 List<Vec> from, List<Vec> to, double enter, double exit, double spin, double lean, double reveal) {}
+                 List<Vec> from, List<Vec> to, double enter, double exit, double spin, double lean, double reveal,
+                 In in, Out out, double drop, boolean streak, boolean twinkle, boolean boom) {}
+
+    /** FADE 原地渐显，BURST 从中心炸开、先快后慢。 */
+    enum In { FADE, BURST }
+
+    /** FADE 原地渐隐，FALL 一边垂落一边熄灭。 */
+    enum Out { FADE, FALL }
 
     /** 图案上的一点，坐标以图案高度为 1。 */
     record Dot(double x, double y, double z, int color) {}
@@ -127,7 +136,10 @@ record Show(String id, String name, Map<String, Shell> shells, Map<String, Vec> 
             num(s, "size", 12, 1, 60), num(s, "hold", 3, 0, 15), dots, glyph, num(s, "write", 1, 0.3, 10),
             s.has("tail") && !s.get("tail").isJsonNull() ? color(s.get("tail").getAsString()) : null,
             path(s, "from", dots.size()), path(s, "to", dots.size()), num(s, "enter", 0.4, 0.1, 6), num(s, "exit", 1.5, 0.1, 6),
-            num(s, "spin", 0, -360, 360), num(s, "lean", 0, -90, 90), num(s, "reveal", 0, 0, 15));
+            num(s, "spin", 0, -360, 360), num(s, "lean", 0, -90, 90), num(s, "reveal", 0, 0, 15),
+            text(s, "enter_as").equals("fade") ? In.FADE : text(s, "enter_as").equals("burst") ? In.BURST : null,
+            text(s, "exit_as").equals("fade") ? Out.FADE : text(s, "exit_as").equals("fall") ? Out.FALL : null,
+            num(s, "drop", 0.4, 0, 5), flag(s, "streak"), flag(s, "twinkle"), flag(s, "boom"));
     }
 
     /** 空列表表示没有；否则必须和点一一对应。 */
@@ -145,6 +157,10 @@ record Show(String id, String name, Map<String, Shell> shells, Map<String, Vec> 
 
     private static JsonArray array(JsonObject o, String key) {
         return o.has(key) ? o.getAsJsonArray(key) : new JsonArray();
+    }
+
+    private static String text(JsonObject o, String key) {
+        return o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsString() : "";
     }
 
     private static boolean flag(JsonObject o, String key) {

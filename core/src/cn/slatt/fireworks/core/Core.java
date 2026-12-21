@@ -22,7 +22,7 @@ import org.bukkit.entity.Player;
 /** 核心入口：组装各部分并处理命令。 */
 public final class Core implements CoreModule {
     static final String ADMIN = "jinkrafireworks.admin";
-    static final String VERSION = "1.3.0";
+    static final String VERSION = "1.5.0";
     private static final Map<String, String> TIERS = Map.of("高", "high", "中", "mid", "低", "low", "关", "off");
     private Scope scope;
     private Store store;
@@ -54,7 +54,7 @@ public final class Core implements CoreModule {
         placer = new Placer(scope, store);
         timetable = new Timetable(scope, store, stage, announcer, config.countdown());
         try {
-            web = new Web(scope, store, this, config.port());
+            web = new Web(scope, store, this, config);
         } catch (IOException e) {
             // 端口被占用不应影响定时燃放
             scope.log().log(Level.SEVERE, "网页编辑器启动失败，其余功能正常", e);
@@ -159,8 +159,9 @@ public final class Core implements CoreModule {
                 if (web == null) throw new IllegalArgumentException("网页编辑器没有启动，请看控制台");
                 if (!(sender instanceof Player)) throw new IllegalArgumentException(
                     "为避免令牌写进日志，请在游戏里执行，或查看 plugins/JinkraFireworks/web-token.txt");
-                String url = web.url();
-                sender.sendRichMessage("<green><click:copy_to_clipboard:'" + url + "'>[点击复制编辑器链接]</click></green> <gray>先建立 SSH 隧道再打开。链接含令牌，不要发给别人");
+                String open = web.publicUrl();
+                if (open != null) sender.sendRichMessage("<green><click:copy_to_clipboard:'" + open + "'>[点击复制外网链接]</click></green> <gray>首次打开会提示证书不受信任，核对指纹后继续，用账号密码登录");
+                sender.sendRichMessage("<green><click:copy_to_clipboard:'" + web.url() + "'>[点击复制本机链接]</click></green> <gray>先建立 SSH 隧道再打开。链接含令牌，不要发给别人");
             }
             case "place" -> placer.place(player(sender), arg(args, 1, "演出 ID"));
             case "face" -> {

@@ -6,6 +6,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -13,6 +15,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.HexFormat;
@@ -25,10 +29,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
+import java.util.regex.Pattern;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
-/** 编辑器网页和接口。只监听 127.0.0.1，并要求令牌；游戏操作都转回主线程。 */
+/** 编辑器网页和接口。默认只监听 127.0.0.1，要求令牌；可另开 HTTPS 对外入口，要求账号密码。游戏操作都转回主线程。 */
 final class Web {
     private static final int MAX_BODY = 2 * 1024 * 1024;
     private final Scope scope;
@@ -37,30 +44,85 @@ final class Web {
     private final int port;
     private final byte[] page;
     private final String token;
+    private String publicAddress;
+    private Login login;
 
     private record Reply(int status, JsonObject body) {}
 
-    Web(Scope scope, Store store, Core core, int port) throws IOException {
+    Web(Scope scope, Store store, Core core, Config config) throws IOException {
         this.scope = scope;
         this.store = store;
         this.core = core;
-        this.port = port;
+        port = config.port();
         try (InputStream in = Web.class.getClassLoader().getResourceAsStream("editor.html")) {
             if (in == null) throw new IOException("core.jar 里缺少 editor.html");
             page = in.readAllBytes();
         }
         token = token(scope.dataDir().resolve("web-token.txt"));
+        boolean open = config.publicPort() > 0 && !config.publicAddress().isEmpty();
+        // 断掉迟迟不发完请求的连接，否则外网几个空连接就能占满线程；JDK 只在首次使用时读取
+        if (open && System.getProperty("sun.net.httpserver.maxReqTime") == null)
+            System.setProperty("sun.net.httpserver.maxReqTime", "30");
+        start(HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 0), "web",
+            "http", "(127\\.0\\.0\\.1|localhost)(:\\d+)?");
+        if (open) try {
+            login = new Login(scope.dataDir(), config.webUser(), scope.log());
+            HttpsServer https = HttpsServer.create();
+            https.setHttpsConfigurator(new HttpsConfigurator(tls(scope.dataDir().resolve("web-cert.p12"))));
+            https.bind(new InetSocketAddress(config.publicPort()), 0);
+            start(https, "web-public", "https", "(?i)" + Pattern.quote(config.publicAddress()));
+            publicAddress = config.publicAddress();
+        } catch (IOException | GeneralSecurityException | IllegalArgumentException e) {
+            scope.log().log(Level.WARNING, "网页对外入口没有启动，本机入口不受影响", e);
+        }
+    }
+
+    private void start(HttpServer http, String name, String scheme, String hosts) {
         ExecutorService pool = Executors.newFixedThreadPool(4, r -> {
-            Thread t = new Thread(r, "JinkraFireworks-web");
+            Thread t = new Thread(r, "JinkraFireworks-" + name);
             t.setDaemon(true);
             return t;
         });
         scope.onClose(pool::shutdownNow);
-        HttpServer http = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 0);
         http.setExecutor(pool);
-        http.createContext("/", this::handle);
+        http.createContext("/", x -> handle(x, scheme, hosts));
         http.start();
         scope.onClose(() -> http.stop(0));
+    }
+
+    /** 自签名证书，首次开启时用 Java 自带的 keytool 生成。口令只为满足格式，保密靠文件本身。 */
+    private SSLContext tls(Path file) throws IOException, GeneralSecurityException {
+        char[] pass = "jinkra-fireworks".toCharArray();
+        if (!Files.exists(file)) {
+            Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
+                "-genkeypair", "-alias", "web", "-keyalg", "EC", "-groupname", "secp256r1", "-validity", "3650",
+                "-dname", "CN=JinkraFireworks", "-storetype", "PKCS12", "-keystore", file.toString(),
+                "-storepass", new String(pass)).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            try {
+                if (!p.waitFor(20, TimeUnit.SECONDS) || p.exitValue() != 0) throw new IOException("keytool 生成证书失败");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("生成证书被中断", e);
+            } finally {
+                p.destroy();
+            }
+        }
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        try (InputStream in = Files.newInputStream(file)) {
+            store.load(in, pass);
+        }
+        KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keys.init(store, pass);
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(keys.getKeyManagers(), null, null);
+        scope.log().info("网页对外入口的证书 SHA-256 指纹：" + HexFormat.ofDelimiter(":").withUpperCase()
+            .formatHex(MessageDigest.getInstance("SHA-256").digest(store.getCertificate("web").getEncoded())));
+        return context;
+    }
+
+    /** 没有开启对外入口时返回 null。 */
+    String publicUrl() {
+        return publicAddress == null ? null : "https://" + publicAddress + "/";
     }
 
     String url() {
@@ -79,12 +141,12 @@ final class Web {
         return t;
     }
 
-    private void handle(HttpExchange x) {
+    private void handle(HttpExchange x, String scheme, String hosts) {
         try (x) {
             String host = x.getRequestHeaders().getFirst("Host"), origin = x.getRequestHeaders().getFirst("Origin");
             // 防止别的网站借用浏览器访问本机端口（DNS 重绑定、跨站请求）
-            if (host == null || !host.matches("(127\\.0\\.0\\.1|localhost)(:\\d+)?")
-                || origin != null && !origin.equals("http://" + host)) {
+            if (host == null || !host.matches(hosts)
+                || origin != null && !origin.equals(scheme + "://" + host)) {
                 send(x, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
                 return;
             }
@@ -96,7 +158,16 @@ final class Web {
                 return;
             }
             String given = x.getRequestHeaders().getFirst("X-Token");
-            if (given == null || !MessageDigest.isEqual(given.getBytes(StandardCharsets.UTF_8), token.getBytes(StandardCharsets.UTF_8))) {
+            boolean open = scheme.equals("https");
+            if (open && path.equals("/api/login") && x.getRequestMethod().equals("POST")) {
+                reply(x, login(x));
+                return;
+            }
+            if (open && !login.valid(given)) {
+                reply(x, error(401, "请先登录"));
+                return;
+            }
+            if (!open && (given == null || !MessageDigest.isEqual(given.getBytes(StandardCharsets.UTF_8), token.getBytes(StandardCharsets.UTF_8)))) {
                 reply(x, error(401, "令牌不对，请在游戏里执行 /jfw web 重新获取链接"));
                 return;
             }
@@ -116,6 +187,21 @@ final class Web {
             reply(x, r);
         } catch (Exception e) {
             if (!scope.closed()) scope.log().log(Level.WARNING, "网页请求出错", e);
+        }
+    }
+
+    private Reply login(HttpExchange x) throws IOException, GeneralSecurityException {
+        try {
+            byte[] b = x.getRequestBody().readNBytes(4096);
+            JsonObject in = JsonParser.parseString(new String(b, StandardCharsets.UTF_8)).getAsJsonObject();
+            JsonObject o = new JsonObject();
+            o.addProperty("token", login.login(x.getRemoteAddress().getAddress().getHostAddress(),
+                field(in, "user").getAsString(), field(in, "password").getAsString()));
+            return ok(o);
+        } catch (IllegalArgumentException e) {
+            return error(403, e.getMessage());
+        } catch (RuntimeException e) {
+            return error(400, "请求格式不对");
         }
     }
 

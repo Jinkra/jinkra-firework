@@ -15,7 +15,7 @@ Minecraft 烟花秀服务端插件，带网页时间线编辑器。适用于 Pap
 
 1. 运行 `build.ps1` 编译（需要 JDK 25 或 26，用 `-Lobby` 指定服务端目录，借用其中的 `libraries`）。
 2. 把 `dist/JinkraFireworks.jar` 放进 `plugins`，重启一次服务器。
-3. 游戏里执行 `/jfw web` 获取编辑器链接。编辑器只监听服务器本机，远程访问请用 SSH 隧道。
+3. 游戏里执行 `/jfw web` 获取编辑器链接。编辑器默认只监听服务器本机，远程访问可用 SSH 隧道，或在 `config.yml` 开启 HTTPS 对外入口。
 
 详细用法见[使用说明](使用说明.md)，架构见[设计方案](设计方案.md)。
 
