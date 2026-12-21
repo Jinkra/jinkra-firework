@@ -29,6 +29,9 @@ final class Timetable {
         boolean alignBurst;
         /** waiting / started / missed / failed */
         String state = "waiting";
+        /** 由 /jfw countdown 发起，/jfw stop 会一并取消。 */
+        boolean manual;
+        private long lastLeft = Long.MIN_VALUE;
         private boolean preparing;
         private Stage.Prepared ready;
 
@@ -44,6 +47,7 @@ final class Timetable {
             o.addProperty("at", at);
             o.addProperty("time", format(at));
             o.addProperty("alignBurst", alignBurst);
+            o.addProperty("manual", manual);
             o.addProperty("state", state);
             return o;
         }
@@ -52,9 +56,13 @@ final class Timetable {
     private final Scope scope;
     private final Store store;
     private final Stage stage;
+    private final Announcer announcer;
+    private final List<Integer> countdown;
     private final List<Item> items = new ArrayList<>();
 
-    Timetable(Scope scope, Store store, Stage stage) throws IOException {
+    Timetable(Scope scope, Store store, Stage stage, Announcer announcer, List<Integer> countdown) throws IOException {
+        this.announcer = announcer;
+        this.countdown = countdown;
         this.scope = scope;
         this.store = store;
         this.stage = stage;
@@ -64,6 +72,7 @@ final class Timetable {
             i.show = o.get("show").getAsString();
             i.at = o.get("at").getAsLong();
             i.alignBurst = o.get("alignBurst").getAsBoolean();
+            i.manual = o.has("manual") && o.get("manual").getAsBoolean();
             i.state = o.get("state").getAsString();
             items.add(i);
         }
@@ -80,6 +89,31 @@ final class Timetable {
 
     static String format(long ms) {
         return FORMAT.format(Instant.ofEpochMilli(ms).atZone(ZONE));
+    }
+
+    /** 倒计时后燃放：多留半秒，保证完整播报第一个数字。 */
+    Item countdown(String show, int seconds) throws IOException {
+        Item i = add(show, System.currentTimeMillis() + seconds * 1000L + 500, false);
+        i.manual = true;
+        save();
+        return i;
+    }
+
+    int cancelCountdowns() throws IOException {
+        int n = 0;
+        for (Item i : List.copyOf(items)) {
+            if (i.manual && i.state.equals("waiting") && remove(i.id)) n++;
+        }
+        return n;
+    }
+
+    /** 跨过某个播报点时播报；卡顿时一次跨过多个，只播报最近的。 */
+    private void announce(Item i, long left) {
+        long before = i.lastLeft;
+        i.lastLeft = left;
+        if (before == Long.MIN_VALUE) return;
+        countdown.stream().filter(s -> before > s * 1000L && left <= s * 1000L && left > (s - 1) * 1000L)
+            .min(Integer::compare).ifPresent(announcer::countdown);
     }
 
     Item add(String show, long at, boolean alignBurst) throws IOException {
@@ -126,6 +160,7 @@ final class Timetable {
                 if (now >= i.at) end(i, "failed", "演出不存在或是空的");
                 continue;
             }
+            announce(i, i.at - now);
             Plan plan = i.ready != null ? i.ready.plan : entry.plan();
             long zero = i.zero(plan), first = zero + plan.firstLaunch();
             if (now > first + GRACE_MS) {

@@ -13,13 +13,16 @@ record Plan(List<Event> events, Vec min, Vec max, long firstLaunch, long firstBu
     /** 子火箭提前这么多 tick 生成，确保客户端先收到实体再收到爆炸。 */
     static final int LEAD_TICKS = 2;
 
-    enum Type { ROCKET, CLUSTER, PATTERN }
+    private static final int MAX_EVENTS = 20_000;
+
+    /** GLYPH 是烟花字里的一个点，index 对应的颜色在 dot 里。 */
+    enum Type { ROCKET, CLUSTER, PATTERN, GLYPH }
 
     /** from 是生成位置；ROCKET 每 tick 移动 step，经过 ticks 后爆炸。 */
-    record Event(Type type, long ms, Shell shell, Vec from, Vec step, int ticks, boolean detail, int index) {
+    record Event(Type type, long ms, Shell shell, Vec from, Vec step, int ticks, boolean detail, int index, Show.Dot dot) {
         int rockets() {
             return switch (type) {
-                case ROCKET -> 1;
+                case ROCKET, GLYPH -> 1;
                 case CLUSTER -> shell.count();
                 case PATTERN -> 0;
             };
@@ -43,18 +46,25 @@ record Plan(List<Event> events, Vec min, Vec max, long firstLaunch, long firstBu
                     Vec apex = from.plus(rise);
                     long launch = cue.ms() + order * cue.interval();
                     long burst = launch + ticks * 50L;
-                    events.add(new Event(Type.ROCKET, launch, shell, from, rise.times(1.0 / ticks), ticks, cue.detail(), index));
+                    events.add(new Event(Type.ROCKET, launch, shell, from, rise.times(1.0 / ticks), ticks, cue.detail(), index, null));
                     if (shell.kind() == Kind.GIANT) {
-                        events.add(new Event(Type.CLUSTER, burst - LEAD_TICKS * 50L, shell, apex, null, LEAD_TICKS, cue.detail(), index));
+                        events.add(new Event(Type.CLUSTER, burst - LEAD_TICKS * 50L, shell, apex, null, LEAD_TICKS, cue.detail(), index, null));
+                    } else if (shell.glyph() && shell.kind() == Kind.PATTERN) {
+                        for (int k = 0; k < shell.dots().size(); k++) {
+                            Show.Dot d = shell.dots().get(k);
+                            events.add(new Event(Type.GLYPH, glyphMs(shell, burst, k) - LEAD_TICKS * 50L, shell,
+                                apex.plus(new Vec(d.x(), d.y(), 0).times(shell.size())), null, LEAD_TICKS, cue.detail(), index, d));
+                        }
                     } else if (shell.kind() == Kind.PATTERN) {
-                        events.add(new Event(Type.PATTERN, burst, shell, apex, null, 0, cue.detail(), index));
+                        events.add(new Event(Type.PATTERN, burst, shell, apex, null, 0, cue.detail(), index, null));
                     }
                     double[] reach = reach(shell);
                     grow(box, from, 1, 1);
                     grow(box, apex, reach[0], reach[1]);
                     firstLaunch = Math.min(firstLaunch, launch);
                     firstBurst = Math.min(firstBurst, burst);
-                    end = Math.max(end, burst + 3000 + (shell.kind() == Kind.PATTERN ? (long) (shell.hold() * 1000) : 0));
+                    end = Math.max(end, burst + 3000 + (shell.kind() == Kind.PATTERN ? (long) ((shell.glyph() ? shell.write() : shell.hold()) * 1000) : 0));
+                    if (events.size() > MAX_EVENTS) throw new IllegalArgumentException("演出太大，请减少巨型烟花或烟花字的数量");
                 }
             }
         }
@@ -62,6 +72,11 @@ record Plan(List<Event> events, Vec min, Vec max, long firstLaunch, long firstBu
         events.sort(Comparator.comparingLong(Event::ms));
         return new Plan(List.copyOf(events), new Vec(box[0], box[1], box[2]), new Vec(box[3], box[4], box[5]),
             firstLaunch, firstBurst, end);
+    }
+
+    /** 烟花字第 k 个点的爆炸时刻。 */
+    private static long glyphMs(Shell shell, long burst, int k) {
+        return burst + Math.round(shell.write() * 1000 * k / shell.dots().size());
     }
 
     /** tilt 向观众右侧倾斜，pan 向远处倾斜。 */
@@ -85,7 +100,8 @@ record Plan(List<Event> events, Vec min, Vec max, long firstLaunch, long firstBu
         if (shell.kind() == Kind.PATTERN) {
             double w = 0;
             for (Show.Dot d : shell.dots()) w = Math.max(w, Math.abs(d.x()));
-            return new double[] {w * shell.size() + 1, shell.size() / 2 + 1};
+            double edge = shell.glyph() ? 4 : 1;
+            return new double[] {w * shell.size() + edge, shell.size() / 2 + edge};
         }
         double r = 0;
         for (Burst b : shell.bursts()) r = Math.max(r, b.shape().equals("BALL") || b.shape().equals("BURST") ? 4 : 7);

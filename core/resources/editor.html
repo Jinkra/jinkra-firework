@@ -104,7 +104,7 @@ const store = { get(k) { try { return localStorage.getItem(k); } catch { return 
 
 // ───────── 模板 ─────────
 const SHAPES = { BALL: '小球', BALL_LARGE: '大球', STAR: '星形', CREEPER: '苦力怕', BURST: '散射' };
-const KINDS = { rocket: '单发', giant: '巨型（多发同爆）', pattern: '图案 / 文字' };
+const KINDS = { rocket: '单发', giant: '巨型（多发同爆）', pattern: '文字 / LOGO' };
 const b = (shape, colors, fades = [], flicker = false, trail = false) => ({ shape, colors, fades, flicker, trail });
 const TEMPLATES = [
   { name: '金色垂柳', kind: 'rocket', flight: 1.8, height: 36, bursts: [b('BALL_LARGE', ['#ffcf5c', '#ffe9a8'], ['#a86a1c'], false, true)] },
@@ -115,31 +115,62 @@ const TEMPLATES = [
   { name: '低空彗星', kind: 'rocket', flight: 0.8, height: 14, bursts: [b('BURST', ['#ffd27a', '#ffffff'], ['#ff7b39'])] },
   { name: '巨型球', kind: 'giant', flight: 2.2, height: 48, radius: 9, count: 16, form: 'sphere', bursts: [b('BALL', ['#ff4d6d', '#ffd166'], ['#ffffff'])] },
   { name: '巨型环', kind: 'giant', flight: 2, height: 42, radius: 10, count: 14, form: 'ring', bursts: [b('BALL', ['#4dd6ff'], ['#7b5cff'])] },
-  { name: '文字图案', kind: 'pattern', flight: 1.6, height: 40, size: 14, hold: 4, text: '2027', color1: '#fff3b0', color2: '#ff9f1c' },
-  { name: '爱心图案', kind: 'pattern', flight: 1.6, height: 36, size: 14, hold: 3, text: '♥', color1: '#ff8fab', color2: '#ff2d55' },
+  { name: '烟花字 2027', kind: 'pattern', style: 'firework', flight: 1.6, height: 45, size: 30, hold: 3, write: 1, text: '2027', color1: '#fff3b0', color2: '#ff9f1c' },
+  { name: '烟花字 SLATT', kind: 'pattern', style: 'firework', flight: 1.6, height: 45, size: 28, hold: 3, write: 1.5, text: 'SLATT', color1: '#7fe3ff', color2: '#8a5cff' },
+  { name: '粒子字 2027', kind: 'pattern', style: 'particle', flight: 1.6, height: 40, size: 16, hold: 4, write: 1, text: '2027', color1: '#fff3b0', color2: '#ff9f1c' },
+  { name: '粒子字 SLATT', kind: 'pattern', style: 'particle', flight: 1.6, height: 40, size: 16, hold: 4, write: 1, text: 'SLATT', color1: '#7fe3ff', color2: '#8a5cff' },
+  { name: '爱心图案', kind: 'pattern', style: 'particle', write: 1, flight: 1.6, height: 36, size: 14, hold: 3, text: '♥', color1: '#ff8fab', color2: '#ff2d55' },
 ];
 function newDoc(name) {
   return { name, shells: TEMPLATES.map(t => withDots({ id: uid('s'), ...clone(t) })),
     points: [-24, -12, 0, 12, 24].map((x, i) => ({ id: uid('p'), name: '点位 ' + (i + 1), x, y: 0, z: 0 })), cues: [] };
 }
+const STYLES = { particle: '粒子（清晰，可停留）', firework: '真烟花（逐点炸开）' }, MAX_GLYPHS = 80;
+/** 每次取离已选点最远的点，让少量点也能均匀铺满笔画；再从左到右排序，燃放时像在写字。 */
+function spread(pts, n) {
+  if (pts.length > n) {
+    const dist = pts.map(() => Infinity), out = []; let k = 0;
+    while (out.length < n) { const p = pts[k]; out.push(p); let best = -1; pts.forEach((q, i) => { dist[i] = Math.min(dist[i], (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2); if (dist[i] > best) { best = dist[i]; k = i; } }); }
+    pts = out;
+  }
+  return [...pts].sort((a, c) => a[0] - c[0]);
+}
+/** 把图片变成点阵：透明图取不透明部分，不透明图去掉与左上角相近的背景色。 */
+async function imageDots(file) {
+  const img = await createImageBitmap(file), k = Math.min(1, 240 / Math.max(img.width, img.height)), w = Math.max(1, Math.round(img.width * k)), h = Math.max(1, Math.round(img.height * k));
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data; let clear = false; for (let i = 3; i < d.length; i += 4) if (d[i] < 128) { clear = true; break; }
+  const solid = i => d[i + 3] > 127 && (clear || Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 90);
+  let pts = [];
+  for (let step = 1; step < 60; step++) { pts = []; for (let y = step >> 1; y < h; y += step) for (let x = step >> 1; x < w; x += step) { const i = (y * w + x) * 4; if (solid(i)) pts.push([x, y, '#' + [d[i], d[i + 1], d[i + 2]].map(v => v.toString(16).padStart(2, '0')).join('')]); } if (pts.length <= 500) break; }
+  if (!pts.length) throw new Error('图片里没有找到图案，请换成透明底或纯色底的图片');
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), y0 = Math.min(...ys), y1 = Math.max(...ys), H = (y1 - y0) || 1, cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+  const out = pts.map(([x, y, q]) => [+((x - cx) / H).toFixed(3), +(.5 - (y - y0) / H).toFixed(3), q]);
+  if (out.some(p => Math.abs(p[0]) > 20)) throw new Error('图片太扁长，请裁剪后再导入');
+  return out;
+}
 /** 把文字画到画布上取点；点太多就放大间距，直到不超过上限。 */
 function withDots(s) {
   if (s.kind !== 'pattern') return s;
   s.bursts = [];
+  const glyph = s.style === 'firework';
+  if (s.src) { s.dots = glyph ? spread(s.src, MAX_GLYPHS) : s.src; return s; }
   const H = 72, c = document.createElement('canvas'), g = c.getContext('2d', { willReadFrequently: true });
-  const font = `900 ${H}px "Microsoft YaHei","Noto Sans CJK SC","Segoe UI Symbol",sans-serif`;
+  // 烟花字用细笔画，点才能沿着笔画排列
+  const font = `${glyph ? 400 : 900} ${H}px "Microsoft YaHei","Noto Sans CJK SC","Segoe UI Symbol",sans-serif`;
   g.font = font;
   c.width = Math.ceil(g.measureText(s.text || ' ').width) + 8; c.height = H * 1.3;
   g.font = font; g.textBaseline = 'middle'; g.fillStyle = '#fff'; g.fillText(s.text || ' ', 4, c.height / 2);
   const d = g.getImageData(0, 0, c.width, c.height).data;
   const lerp = t => '#' + [1, 3, 5].map(i => Math.round(parseInt(s.color1.slice(i, i + 2), 16) * (1 - t) + parseInt(s.color2.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join('');
   let pts = [];
-  for (let step = 3; step < 40; step++) {
+  for (let step = glyph ? 2 : 3; step < 40; step++) {
     pts = [];
     for (let y = step >> 1; y < c.height; y += step) for (let x = step >> 1; x < c.width; x += step) if (d[(y * c.width + x) * 4 + 3] > 127) pts.push([x, y]);
-    if (pts.length <= 300) break;
+    if (glyph || pts.length <= 300) break;
   }
   if (!pts.length) { s.dots = []; return s; }
+  if (glyph) pts = spread(pts, MAX_GLYPHS);
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), y0 = Math.min(...ys), y1 = Math.max(...ys), h = (y1 - y0) || 1, cx = (Math.min(...xs) + Math.max(...xs)) / 2;
   s.dots = pts.map(([x, y]) => [+((x - cx) / h).toFixed(3), +(0.5 - (y - y0) / h).toFixed(3), lerp((y - y0) / h)]);
   return s;
@@ -174,6 +205,9 @@ function cluster(s, i) {
   const y = 1 - 2 * (i + .5) / n, r = Math.sqrt(1 - y * y), a = i * Math.PI * (3 - Math.sqrt(5));
   return [r * Math.cos(a) * s.radius, y * s.radius, r * Math.sin(a) * s.radius];
 }
+const isGlyph = s => s.kind === 'pattern' && s.style === 'firework';
+const glyphAt = (s, i) => s.write * 1000 * i / s.dots.length;            // 第 i 个点比第一个点晚多少毫秒
+const DOT_BURST = [b('BALL', ['#ffffff'])];
 function rebuild() {
   shots = [];
   for (const c of doc.cues) {
@@ -189,7 +223,7 @@ function rebuild() {
       }
     }
   }
-  duration = Math.max(10000, ...shots.map(x => x.burst + 3000 + (x.s.kind === 'pattern' ? x.s.hold * 1000 : 0)));
+  duration = Math.max(10000, ...shots.map(x => x.burst + 3000 + (x.s.kind === 'pattern' ? (isGlyph(x.s) ? x.s.write : x.s.hold) * 1000 : 0)));
   const xs = [], ys = [], zs = [], add = (v, r) => { xs.push(v[0] - r, v[0] + r); ys.push(v[1] - r, v[1] + r); zs.push(v[2] - r, v[2] + r); };
   doc.points.forEach(p => add([p.x, p.y, p.z], 2));
   shots.forEach(x => add(x.apex, 7 + (x.s.kind === 'giant' ? x.s.radius : x.s.kind === 'pattern' ? x.s.size : 0)));
@@ -214,7 +248,11 @@ function computeLoad() {
     const many = x.s.kind === 'giant' ? x.s.count : 1;
     spawn(x.launch, 1); if (many > 1) spawn(x.burst - 100, many);
     for (let i = Math.floor(x.launch / 100); i * 100 < x.burst && i < n; i++) rockets[i] += i * 100 >= x.burst - 100 ? many : 1;
-    if (x.s.kind === 'pattern') for (let i = Math.floor(x.burst / 100); i * 100 < x.burst + x.s.hold * 1000 && i < n; i++) sparks[i] += x.s.dots.length * 5;
+    if (isGlyph(x.s)) x.s.dots.forEach((_, q) => {
+      const at = x.burst + glyphAt(x.s, q); spawn(at - 100, 1); rockets[Math.min(n - 1, Math.floor((at - 100) / 100))]++;
+      for (let i = Math.ceil(at / 100), k; i < n && (k = (i * 100 - at) / 50) <= 54; i++) sparks[i] += SPARKS.BALL;
+    });
+    else if (x.s.kind === 'pattern') for (let i = Math.floor(x.burst / 100); i * 100 < x.burst + x.s.hold * 1000 && i < n; i++) sparks[i] += x.s.dots.length * 5;
     else for (let i = Math.ceil(x.burst / 100), k; i < n && (k = i * 2 - x.burst / 50) <= 54; i++) for (const bu of x.s.bursts) sparks[i] += many * sparkCount(bu, k);
   }
   const peak = a => a.reduce((m, v) => Math.max(m, v), 0);
@@ -291,6 +329,8 @@ function drawView() {
     if (now < x.burst) {
       const t = (now - x.launch) / (x.burst - x.launch), at = u => project([0, 1, 2].map(i => x.from[i] + (x.apex[i] - x.from[i]) * u), w, h), a = at(Math.max(0, t - .12)), z = at(t);
       g.strokeStyle = '#ffd9a0'; g.lineWidth = 2; g.beginPath(); g.moveTo(...a); g.lineTo(...z); g.stroke();
+    } else if (isGlyph(x.s)) {
+      x.s.dots.forEach((d, i) => { const k = (now - x.burst - glyphAt(x.s, i)) / 50; if (k < 0 || k > 54) return; DOT_BURST[0].colors[0] = d[2]; drawBurst(g, w, h, [x.apex[0] + d[0] * x.s.size, x.apex[1] + d[1] * x.s.size, x.apex[2]], DOT_BURST, k, x.seed + i); });
     } else if (x.s.kind === 'pattern') {
       const age = now - x.burst; if (age > x.s.hold * 1000) continue;
       const q = Math.min(1, age / 400), sc = x.s.size * (1 - (1 - q) ** 2), r = clamp(cam.k * .22, 1.2, 6);
@@ -494,11 +534,16 @@ function drawProps() {
 function shellProps(R, s) {
   const again = () => withDots(s);
   R.append(el('h2', { textContent: '烟花弹' }), text(s, 'name', '名称'), choose(s, 'kind', '类型', KINDS, () => {
-    if (s.kind === 'pattern') { Object.assign(s, { size: 14, hold: 3, text: '2027', color1: '#fff3b0', color2: '#ff9f1c', ...s }); again(); }
+    if (s.kind === 'pattern') { Object.assign(s, { style: 'particle', write: 1, size: 14, hold: 3, text: '2027', color1: '#fff3b0', color2: '#ff9f1c', ...s }); again(); }
     else { delete s.dots; if (!s.bursts.length) s.bursts = [b('BALL', ['#ffffff'])]; if (s.kind === 'giant') Object.assign(s, { radius: 9, count: 14, form: 'sphere', ...s }); }
   }), number(s, 'flight', '升空秒数', .1, 6, .05), number(s, 'height', '升空高度', 0, 150));
   if (s.kind === 'giant') R.append(choose(s, 'form', '排列', { sphere: '球形', ring: '环形' }), number(s, 'radius', '半径', 0, 40, .5), number(s, 'count', '发数', 1, 20));
-  if (s.kind === 'pattern') R.append(text(s, 'text', '文字', again), number(s, 'size', '高度（格）', 1, 60), number(s, 'hold', '停留秒数', .5, 15, .1), colors2(s, again), el('p', { cls: 'dim', textContent: `${s.dots.length} 个点（最多 300）。字多时会变稀疏，建议一两个字一发。` }));
+  if (s.kind === 'pattern') {
+    const glyph = isGlyph(s), pick = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true, onchange: run(async () => { if (!pick.files[0]) return; try { s.src = await imageDots(pick.files[0]); } catch (e) { throw new Error(e.name === 'InvalidStateError' ? '无法读取这张图片，请用 PNG、JPG 或 WebP' : e.message); } again(); commit(); }) });
+    R.append(...[choose(s, 'style', '效果', STYLES, again), s.src ? el('div', { cls: 'row' }, el('span', { textContent: '内容' }), el('button', { textContent: '图片 LOGO，改回文字', onclick: () => { delete s.src; again(); commit(); } })) : text(s, 'text', '文字', again),
+      el('div', { cls: 'btns' }, el('button', { textContent: '导入 LOGO 图片…', onclick: () => pick.click() }), pick), number(s, 'size', '高度（格）', 1, 60), glyph ? number(s, 'write', '写完秒数', .3, 10, .1) : number(s, 'hold', '停留秒数', .5, 15, .1), s.src ? null : colors2(s, again),
+      el('p', { cls: 'dim', textContent: glyph ? `${s.dots.length} 发小烟花（最多 80），从左到右炸开，约 2.5 秒后散去。高度建议 25 格以上，字最好不超过 5 个。` : `${s.dots.length} 个点（文字最多 300，图片最多 500）。字多时会变稀疏，建议不超过 5 个字。` })].filter(Boolean));
+  }
   else {
     s.bursts.forEach((bu, n) => R.append(el('fieldset', {}, el('legend', { textContent: `第 ${n + 1} 层爆炸` }), choose(bu, 'shape', '形状', SHAPES), colors(bu, 'colors', '颜色', 1), colors(bu, 'fades', '渐变到', 0), check(bu, 'flicker', '闪烁'), check(bu, 'trail', '拖尾（较卡）'),
       s.bursts.length > 1 ? el('button', { textContent: '删除这层', onclick: () => { s.bursts.splice(n, 1); commit(); } }) : null)));
@@ -573,7 +618,7 @@ function adopt(id, d, r, saved) { showId = id; doc = d; rev = r; lastJson = JSON
 function normalize(d) {
   if (!d || !Array.isArray(d.shells) || !Array.isArray(d.points) || !Array.isArray(d.cues)) throw new Error('这不是有效的演出文件');
   d.name ??= '未命名';
-  d.shells.forEach(s => { s.name ??= s.id; s.bursts ??= []; s.flight ??= 1.5; s.height ??= 30; s.bursts.forEach(q => { q.fades ??= []; }); if (s.kind === 'giant') { s.radius ??= 6; s.count ??= 12; s.form ??= 'sphere'; } if (s.kind === 'pattern') { s.text ??= ''; s.color1 ??= '#ffffff'; s.color2 ??= '#ffffff'; s.size ??= 12; s.hold ??= 3; s.dots ??= []; } });
+  d.shells.forEach(s => { s.name ??= s.id; s.bursts ??= []; s.flight ??= 1.5; s.height ??= 30; s.bursts.forEach(q => { q.fades ??= []; }); if (s.kind === 'giant') { s.radius ??= 6; s.count ??= 12; s.form ??= 'sphere'; } if (s.kind === 'pattern') { s.text ??= ''; s.color1 ??= '#ffffff'; s.color2 ??= '#ffffff'; s.size ??= 12; s.hold ??= 3; s.dots ??= []; s.style ??= 'particle'; s.write ??= 1; } });
   d.points.forEach(p => { p.name ??= p.id; for (const k of 'xyz') p[k] ??= 0; });
   d.cues.forEach(c => { c.id ??= uid('c'); for (const [k, v] of Object.entries({ t: 0, tilt: 0, pan: 0, count: 1, interval: 0, fan: 0, detail: false, track: 0, points: [] })) c[k] ??= v; c.track = clamp(c.track, 0, TRACKS - 1); });
   return d;
@@ -605,6 +650,7 @@ function schedDialog() {
   const names = { waiting: '等待', started: '已燃放', missed: '已错过', failed: '失败' };
   D.replaceChildren(el('h2', { textContent: '定时燃放 ' + showId }), row('北京时间', t), row('对准方式', a),
     el('div', { cls: 'btns' }, el('button', { cls: 'main', textContent: '添加定时', onclick: run(async () => { if (lastJson !== savedJson && !await save()) return; await api('POST', 'schedule', { show: showId, time: t.value.trim(), alignBurst: !!a.value }); toast('已添加定时'); await poll(); schedDialog(); }) }),
+      el('button', { textContent: '倒计时 10 秒后放给所有人', onclick: run(async () => { if (lastJson !== savedJson && !await save()) return; if (!confirm('开始全局播报倒计时，10 秒后燃放？')) return; await api('POST', 'countdown', { show: showId }); toast('倒计时已开始'); D.close(); }) }),
       el('button', { textContent: '现在就放给所有人', onclick: run(async () => { if (lastJson !== savedJson && !await save()) return; if (!confirm('立即放给所有在线玩家？')) return; await api('POST', 'play', { show: showId }); toast('已开始燃放'); D.close(); }) }), el('button', { textContent: '关闭', onclick: () => D.close() })),
     el('h2', { textContent: '已有定时' }), ...(state?.schedules || []).map(s => el('div', { cls: 'item' }, el('span', { textContent: `${s.time} ${s.show}（${names[s.state] || s.state}）` }), el('button', { textContent: '取消', onclick: run(async () => { await api('DELETE', 'schedule/' + s.id); await poll(); schedDialog(); }) }))));
   if (!D.open) D.showModal();

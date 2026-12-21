@@ -22,6 +22,7 @@ import org.bukkit.entity.Player;
 /** 核心入口：组装各部分并处理命令。 */
 public final class Core implements CoreModule {
     static final String ADMIN = "jinkrafireworks.admin";
+    static final String VERSION = "1.1.0";
     private static final Map<String, String> TIERS = Map.of("高", "high", "中", "mid", "低", "low", "关", "off");
     private Scope scope;
     private Store store;
@@ -48,9 +49,10 @@ public final class Core implements CoreModule {
             }
         }
         store = new Store(dir, scope.log());
-        stage = new Stage(scope, store, config);
+        Announcer announcer = new Announcer(scope, config);
+        stage = new Stage(scope, store, config, announcer);
         placer = new Placer(scope, store);
-        timetable = new Timetable(scope, store, stage);
+        timetable = new Timetable(scope, store, stage, announcer, config.countdown());
         try {
             web = new Web(scope, store, this, config.port());
         } catch (IOException e) {
@@ -123,8 +125,13 @@ public final class Core implements CoreModule {
         try {
             if (sub.equals("quality")) {
                 quality(sender, args);
+            } else if (sub.equals("info")) {
+                sender.sendRichMessage("<gold>Jinkra Firework</gold> v" + VERSION + "\n<gray>作者：</gray>Jinkra");
             } else if (!sender.hasPermission(ADMIN)) {
-                sender.sendRichMessage("<yellow>用法：/jfw quality 高|中|低|关");
+                sender.sendRichMessage("""
+                    <gold>Jinkra Firework</gold>
+                    /jfw quality 高|中|低|关 <gray>设置自己看到的烟花画质，电脑卡就调低</gray>
+                    /jfw info <gray>插件信息</gray>""");
             } else {
                 admin(sender, sub, args);
             }
@@ -159,7 +166,17 @@ public final class Core implements CoreModule {
             case "preview" -> placer.preview(player(sender), arg(args, 1, "演出 ID"));
             case "test" -> launch(sender, arg(args, 1, "演出 ID"), seconds(args), player(sender).getUniqueId());
             case "play" -> launch(sender, arg(args, 1, "演出 ID"), seconds(args), null);
-            case "stop" -> sender.sendRichMessage("<yellow>已停止 " + stage.stop(args.length > 1 ? args[1] : null) + " 场演出");
+            case "countdown" -> {
+                String id = arg(args, 1, "演出 ID"), text = args.length > 2 ? args[2] : "10";
+                if (!text.matches("\\d{1,4}") || Integer.parseInt(text) < 3) throw new IllegalArgumentException("秒数应为 3 到 9999");
+                timetable.countdown(id, Integer.parseInt(text));
+                sender.sendRichMessage("<green>" + id + " 将在 " + text + " 秒后燃放，/jfw stop 可取消");
+            }
+            case "stop" -> {
+                int cancelled = args.length > 1 ? 0 : timetable.cancelCountdowns();
+                sender.sendRichMessage("<yellow>已停止 " + stage.stop(args.length > 1 ? args[1] : null) + " 场演出"
+                    + (cancelled > 0 ? "，取消 " + cancelled + " 个倒计时" : ""));
+            }
             case "schedule" -> schedule(sender, args);
             case "unschedule" -> {
                 String id = arg(args, 1, "编号");
@@ -174,18 +191,25 @@ public final class Core implements CoreModule {
                 }
             }
             default -> sender.sendRichMessage("""
-                <aqua>JinkraFireworks</aqua>
-                /jfw web <gray>编辑器链接</gray>
+                <gold>Jinkra Firework 帮助</gold>
+                <yellow>编排</yellow>
+                /jfw web <gray>编辑器链接（编排烟花、烟花字、LOGO）</gray>
                 /jfw list <gray>演出列表</gray>
                 /jfw place ID <gray>选点和朝向</gray>
                 /jfw preview ID <gray>查看已选的范围</gray>
+                <yellow>燃放</yellow>
                 /jfw test ID [从第几秒] <gray>只给自己看</gray>
-                /jfw play ID [从第几秒] <gray>所有人可见</gray>
-                /jfw stop [ID] <gray>立即停止</gray>
+                /jfw play ID [从第几秒] <gray>立即放给所有人</gray>
+                /jfw countdown ID [秒数] <gray>全局播报倒计时后燃放，默认 10 秒</gray>
+                /jfw stop [ID] <gray>立即停止；不带 ID 时也取消倒计时</gray>
+                <yellow>定时</yellow>
                 /jfw schedule ID 2027-01-01 00:00:00 [launch] <gray>定时，默认首爆对准，launch 为升空对准</gray>
-                /jfw schedule list，/jfw unschedule 编号
+                /jfw schedule list <gray>查看定时</gray>
+                /jfw unschedule 编号 <gray>取消定时</gray>
+                <yellow>其他</yellow>
                 /jfw status <gray>负载</gray>
                 /jfw quality 高|中|低|关 <gray>自己的画质</gray>
+                /jfw info <gray>插件信息</gray>
                 /jfw reload [--force] <gray>热重载</gray>""");
         }
     }
@@ -236,13 +260,13 @@ public final class Core implements CoreModule {
         Stream<String> options = Stream.empty();
         boolean admin = sender.hasPermission(ADMIN);
         if (args.length == 1) {
-            options = admin ? Stream.of("web", "list", "place", "preview", "test", "play", "stop", "schedule", "unschedule",
-                "status", "quality", "reload", "help") : Stream.of("quality");
+            options = admin ? Stream.of("web", "list", "place", "preview", "test", "play", "countdown", "stop", "schedule", "unschedule",
+                "status", "quality", "info", "reload", "help") : Stream.of("quality", "info");
         } else if (args[0].equals("quality") && args.length == 2) {
             options = Stream.of("高", "中", "低", "关");
         } else if (admin && args.length == 2) {
             options = switch (args[0]) {
-                case "place", "preview", "test", "play", "stop" -> store.shows().keySet().stream();
+                case "place", "preview", "test", "play", "countdown", "stop" -> store.shows().keySet().stream();
                 case "schedule" -> Stream.concat(Stream.of("list"), store.shows().keySet().stream());
                 case "unschedule" -> new ArrayList<>(timetable.items()).stream().map(i -> "" + i.id);
                 default -> options;

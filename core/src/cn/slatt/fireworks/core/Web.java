@@ -164,8 +164,12 @@ final class Web {
             }
             case "POST stop" -> {
                 JsonObject o = new JsonObject();
-                o.addProperty("stopped", sync(() -> core.stage().stop(null)));
+                o.addProperty("stopped", sync(() -> core.timetable().cancelCountdowns() + core.stage().stop(null)));
                 return ok(o);
+            }
+            case "POST countdown" -> {
+                String show = field(body(x), "show").getAsString();
+                return ok(sync(() -> core.timetable().countdown(show, 10).json()));
             }
             case "POST schedule" -> {
                 JsonObject in = body(x);

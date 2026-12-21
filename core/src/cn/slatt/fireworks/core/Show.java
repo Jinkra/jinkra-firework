@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  * 解析时完成全部校验，之后的代码可以放心使用。
  */
 record Show(String id, String name, Map<String, Shell> shells, Map<String, Vec> points, List<Cue> cues) {
-    static final int MAX_CUES = 2000, MAX_SHOTS = 6000, MAX_DOTS = 300, MAX_GIANT = 20;
+    static final int MAX_CUES = 2000, MAX_SHOTS = 6000, MAX_DOTS = 500, MAX_GLYPHS = 80, MAX_GIANT = 20;
     static final long MAX_MS = 60 * 60 * 1000L;
     private static final Pattern ID = Pattern.compile("[a-z0-9_-]{1,32}");
     private static final Pattern RESERVED = Pattern.compile("con|prn|aux|nul|com\\d|lpt\\d");
@@ -26,9 +26,11 @@ record Show(String id, String name, Map<String, Shell> shells, Map<String, Vec> 
 
     record Burst(String shape, List<Integer> colors, List<Integer> fades, boolean flicker, boolean trail) {}
 
-    /** flight 是升空秒数，height 是升空距离。radius/count/ring 用于巨型，size/hold/dots 用于图案。 */
+    /** flight 是升空秒数，height 是升空距离。radius/count/ring 用于巨型，size/hold/dots 用于图案。
+     * glyph 为 true 时图案的每个点是一发小烟花，在 write 秒内依次炸开。
+     */
     record Shell(Kind kind, List<Burst> bursts, double flight, double height,
-                 double radius, int count, boolean ring, double size, double hold, List<Dot> dots) {}
+                 double radius, int count, boolean ring, double size, double hold, List<Dot> dots, boolean glyph, double write) {}
 
     /** 图案上的一点，坐标以图案高度为 1。 */
     record Dot(double x, double y, int color) {}
@@ -111,10 +113,12 @@ record Show(String id, String name, Map<String, Shell> shells, Map<String, Vec> 
             dots.add(new Dot(x, y, color(d.get(2).getAsString())));
         }
         if (dots.size() > MAX_DOTS) throw new IllegalArgumentException("图案最多 " + MAX_DOTS + " 个点");
+        boolean glyph = s.has("style") && s.get("style").getAsString().equals("firework");
+        if (glyph && dots.size() > MAX_GLYPHS) throw new IllegalArgumentException("烟花字最多 " + MAX_GLYPHS + " 个点");
         return new Shell(kind, bursts, num(s, "flight", 1.5, 0.1, 6), num(s, "height", 30, 0, 150),
             num(s, "radius", 6, 0, 40), (int) num(s, "count", 12, 1, MAX_GIANT),
             s.has("form") && s.get("form").getAsString().equals("ring"),
-            num(s, "size", 12, 1, 60), num(s, "hold", 3, 0.5, 15), dots);
+            num(s, "size", 12, 1, 60), num(s, "hold", 3, 0.5, 15), dots, glyph, num(s, "write", 1, 0.3, 10));
     }
 
     private static JsonArray array(JsonObject o, String key) {

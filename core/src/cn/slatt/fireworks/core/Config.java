@@ -3,10 +3,12 @@ package cn.slatt.fireworks.core;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 record Config(int port, int maxRockets, int maxPerTick, int patternDotsPerTick, double viewDistance,
-              double softMspt, double hardMspt) {
+              double softMspt, double hardMspt,
+              boolean broadcast, String prefix, List<Integer> countdown) {
     private static final String DEFAULT = """
         # 改完执行 /jfw reload 生效
 
@@ -25,6 +27,12 @@ record Config(int port, int maxRockets, int maxPerTick, int patternDotsPerTick, 
         # 每 tick 平均耗时（毫秒）超过 soft 时点缀减半，超过 hard 时只放主体
         soft-mspt: 35
         hard-mspt: 45
+
+        # 聊天栏全局播报（倒计时、开始、结束），只给自己看的试放不播报
+        broadcast: true
+        prefix: "<gold>[Jinkra Firework]</gold>"
+        # 剩余多少秒时播报
+        countdown: [10, 5, 3, 2, 1]
         """;
 
     static Config load(Path dir) throws IOException {
@@ -38,6 +46,8 @@ record Config(int port, int maxRockets, int maxPerTick, int patternDotsPerTick, 
         }
         return new Config(y.getInt("web-port", 8766), y.getInt("max-rockets", 150),
             Math.max(Show.MAX_GIANT, y.getInt("max-per-tick", 24)), y.getInt("pattern-dots-per-tick", 200),
-            y.getDouble("view-distance", 128), y.getDouble("soft-mspt", 35), y.getDouble("hard-mspt", 45));
+            y.getDouble("view-distance", 128), y.getDouble("soft-mspt", 35), y.getDouble("hard-mspt", 45),
+            y.getBoolean("broadcast", true), y.getString("prefix", "<gold>[Jinkra Firework]</gold>"),
+            y.contains("countdown") ? y.getIntegerList("countdown") : List.of(10, 5, 3, 2, 1));
     }
 }

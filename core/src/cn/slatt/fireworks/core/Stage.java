@@ -35,18 +35,20 @@ import org.bukkit.util.Vector;
 /** 播放引擎：按真实时间推进演出，并执行数量上限和降级。除注明外都在主线程调用。 */
 final class Stage {
     private static final String TAG = "jinkrafireworks";
-    private static final int PATTERN_REFRESH = 8;
+    private static final int GROW_REFRESH = 8, HOLD_REFRESH = 16;
 
     private final Scope scope;
     private final Store store;
     private final Config config;
+    private final Announcer announcer;
     private final List<Run> runs = new ArrayList<>();
     private final Map<Long, Integer> tickets = new HashMap<>();
     private final Map<Shell, List<FireworkEffect>> effects = new IdentityHashMap<>();
     private int tick, spawnedThisTick, peakRockets;
     private double mspt;
 
-    Stage(Scope scope, Store store, Config config) {
+    Stage(Scope scope, Store store, Config config, Announcer announcer) {
+        this.announcer = announcer;
         this.scope = scope;
         this.store = store;
         this.config = config;
@@ -149,22 +151,33 @@ final class Stage {
     /** 从时间线的 position 毫秒处开始，skipBefore 之前的内容不放；viewer 不为空时只有该玩家能看到。 */
     void start(Prepared prepared, long position, long skipBefore, UUID viewer) {
         runs.add(new Run(prepared, position, skipBefore, viewer));
+        if (viewer == null) announcer.started(name(prepared.id));
+    }
+
+    private String name(String id) {
+        Store.Entry e = store.show(id);
+        return e == null ? id : e.show().name();
     }
 
     int stop(String id) {
+        return stop(id, true);
+    }
+
+    private int stop(String id, boolean announce) {
         int n = 0;
         for (Iterator<Run> it = runs.iterator(); it.hasNext(); ) {
             Run run = it.next();
             if (id != null && !run.show.id.equals(id)) continue;
             it.remove();
             run.finish();
+            if (announce && run.viewer == null) announcer.stopped(name(run.show.id));
             n++;
         }
         return n;
     }
 
     private void stopAll() {
-        stop(null);
+        stop(null, false);
         for (World w : Bukkit.getWorlds()) w.removePluginChunkTickets(scope.plugin());
     }
 
@@ -207,6 +220,7 @@ final class Stage {
             if (done) {
                 it.remove();
                 run.finish();
+                if (run.viewer == null) announcer.finished(name(run.show.id));
             }
         }
         peakRockets = Math.max(peakRockets, rockets());
@@ -282,6 +296,8 @@ final class Stage {
                         launch(at.clone().add(d.x(), d.y(), d.z()), new Vec(0, 0, 0), e.ticks(), effects(e.shell()), true, e, audience);
                     }
                 }
+                case GLYPH -> launch(at, new Vec(0, 0, 0), e.ticks(), List.of(FireworkEffect.builder()
+                    .with(FireworkEffect.Type.BALL).withColor(Color.fromRGB(e.dot().color())).build()), true, e, audience);
                 case PATTERN -> patterns.add(new PatternShow(this, e));
             }
             launched++;
@@ -386,7 +402,9 @@ final class Stage {
             }
             if (viewers.isEmpty()) return false;
             List<Show.Dot> dots = event.shell().dots();
-            for (int i = tick % PATTERN_REFRESH; i < dots.size() && left[0] > 0; i += PATTERN_REFRESH, left[0]--) {
+            // 粉尘至少存在 24 tick，展开完成后可以放慢刷新，减少一半数据包
+            int refresh = age < 2 * GROW_MS ? GROW_REFRESH : HOLD_REFRESH;
+            for (int i = tick % refresh; i < dots.size() && left[0] > 0; i += refresh, left[0]--) {
                 Show.Dot d = dots.get(i);
                 double x = center.getX() + right.x() * d.x() * scale, y = center.getY() + d.y() * scale,
                     z = center.getZ() + right.z() * d.x() * scale;
