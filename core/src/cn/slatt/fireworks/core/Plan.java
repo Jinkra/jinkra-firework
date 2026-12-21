@@ -36,7 +36,9 @@ record Plan(List<Event> events, Vec min, Vec max, long firstLaunch, long firstBu
         int index = 0;
         for (Cue cue : show.cues()) {
             Shell shell = show.shells().get(cue.shell());
-            int ticks = Math.max(LEAD_TICKS, (int) Math.round(shell.flight() * 20));
+            // 图案的升空秒数为 0 时不放升空火箭，直接在空中出现
+            boolean direct = shell.kind() == Kind.PATTERN && shell.flight() == 0;
+            int ticks = direct ? 0 : Math.max(LEAD_TICKS, (int) Math.round(shell.flight() * 20));
             int order = 0;
             for (String point : cue.points()) {
                 Vec from = show.points().get(point);
@@ -46,7 +48,7 @@ record Plan(List<Event> events, Vec min, Vec max, long firstLaunch, long firstBu
                     Vec apex = from.plus(rise);
                     long launch = cue.ms() + order * cue.interval();
                     long burst = launch + ticks * 50L;
-                    events.add(new Event(Type.ROCKET, launch, shell, from, rise.times(1.0 / ticks), ticks, cue.detail(), index, null));
+                    if (!direct) events.add(new Event(Type.ROCKET, launch, shell, from, rise.times(1.0 / ticks), ticks, cue.detail(), index, null));
                     if (shell.kind() == Kind.GIANT) {
                         events.add(new Event(Type.CLUSTER, burst - LEAD_TICKS * 50L, shell, apex, null, LEAD_TICKS, cue.detail(), index, null));
                     } else if (shell.glyph() && shell.kind() == Kind.PATTERN) {
@@ -63,7 +65,7 @@ record Plan(List<Event> events, Vec min, Vec max, long firstLaunch, long firstBu
                     grow(box, apex, reach[0], reach[1]);
                     firstLaunch = Math.min(firstLaunch, launch);
                     firstBurst = Math.min(firstBurst, burst);
-                    end = Math.max(end, burst + 3000 + (shell.kind() == Kind.PATTERN ? (long) ((shell.glyph() ? shell.write() : shell.hold()) * 1000) : 0));
+                    end = Math.max(end, burst + 3000 + (shell.kind() == Kind.PATTERN ? (long) ((shell.glyph() ? shell.write() : shell.enter() + shell.reveal() + shell.hold()) * 1000) : 0));
                     if (events.size() > MAX_EVENTS) throw new IllegalArgumentException("演出太大，请减少巨型烟花或烟花字的数量");
                 }
             }
@@ -98,10 +100,13 @@ record Plan(List<Event> events, Vec min, Vec max, long firstLaunch, long firstBu
 
     private static double[] reach(Shell shell) {
         if (shell.kind() == Kind.PATTERN) {
-            double w = 0;
-            for (Show.Dot d : shell.dots()) w = Math.max(w, Math.abs(d.x()));
+            double w = 0, v = 0;
+            for (Show.Dot d : shell.dots()) {
+                w = Math.max(w, shell.spin() == 0 ? Math.abs(d.x()) : Math.hypot(d.x(), d.z()));
+                v = Math.max(v, Math.abs(d.y()));
+            }
             double edge = shell.glyph() ? 4 : 1;
-            return new double[] {w * shell.size() + edge, shell.size() / 2 + edge};
+            return new double[] {w * shell.size() + edge, v * shell.size() + edge};
         }
         double r = 0;
         for (Burst b : shell.bursts()) r = Math.max(r, b.shape().equals("BALL") || b.shape().equals("BURST") ? 4 : 7);

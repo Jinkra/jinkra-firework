@@ -55,6 +55,8 @@ final class Timetable {
 
     private final Scope scope;
     private final Store store;
+    /** 倒计时剩这么久时天色开始转为午夜。 */
+    private static final long DARK_MS = 10_000;
     private final Stage stage;
     private final Announcer announcer;
     private final List<Integer> countdown;
@@ -161,6 +163,7 @@ final class Timetable {
                 continue;
             }
             announce(i, i.at - now);
+            if (i.ready != null && i.at - now <= DARK_MS) stage.darken(i.ready.world);
             Plan plan = i.ready != null ? i.ready.plan : entry.plan();
             long zero = i.zero(plan), first = zero + plan.firstLaunch();
             if (now > first + GRACE_MS) {

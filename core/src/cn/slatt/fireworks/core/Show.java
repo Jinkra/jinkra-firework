@@ -28,13 +28,16 @@ record Show(String id, String name, Map<String, Shell> shells, Map<String, Vec> 
 
     /** flight 是升空秒数，height 是升空距离。radius/count/ring 用于巨型，size/hold/dots 用于图案。
      * glyph 为 true 时图案的每个点是一发小烟花，在 write 秒内依次炸开。
+     * from/to 是每个点飞入前、飞出后的位置（与 dots 同单位），enter/exit 是对应秒数。
+     * spin 是绕竖轴每秒转多少度，lean 是整体前倾角度，reveal 是所有点依次出现的总秒数。
      * tail 是升空火箭的彩色尾迹颜色，null 表示没有。
      */
     record Shell(Kind kind, List<Burst> bursts, double flight, double height,
-                 double radius, int count, boolean ring, double size, double hold, List<Dot> dots, boolean glyph, double write, Integer tail) {}
+                 double radius, int count, boolean ring, double size, double hold, List<Dot> dots, boolean glyph, double write, Integer tail,
+                 List<Vec> from, List<Vec> to, double enter, double exit, double spin, double lean, double reveal) {}
 
     /** 图案上的一点，坐标以图案高度为 1。 */
-    record Dot(double x, double y, int color) {}
+    record Dot(double x, double y, double z, int color) {}
 
     record Cue(long ms, String shell, List<String> points, double tilt, double pan,
                int count, long interval, double fan, boolean detail) {}
@@ -111,16 +114,33 @@ record Show(String id, String name, Map<String, Shell> shells, Map<String, Vec> 
             JsonArray d = e.getAsJsonArray();
             double x = d.get(0).getAsDouble(), y = d.get(1).getAsDouble();
             if (!(Math.abs(x) <= 20 && Math.abs(y) <= 2)) throw new IllegalArgumentException("图案点超出范围");
-            dots.add(new Dot(x, y, color(d.get(2).getAsString())));
+            double z = d.size() > 3 ? d.get(3).getAsDouble() : 0;
+            if (!(Math.abs(z) <= 20)) throw new IllegalArgumentException("图案点超出范围");
+            dots.add(new Dot(x, y, z, color(d.get(2).getAsString())));
         }
         if (dots.size() > MAX_DOTS) throw new IllegalArgumentException("图案最多 " + MAX_DOTS + " 个点");
         boolean glyph = s.has("style") && s.get("style").getAsString().equals("firework");
         if (glyph && dots.size() > MAX_GLYPHS) throw new IllegalArgumentException("烟花字最多 " + MAX_GLYPHS + " 个点");
-        return new Shell(kind, bursts, num(s, "flight", 1.5, 0.1, 6), num(s, "height", 30, 0, 150),
+        return new Shell(kind, bursts, num(s, "flight", 1.5, kind == Kind.PATTERN ? 0 : 0.1, 6), num(s, "height", 30, 0, 150),
             num(s, "radius", 6, 0, 40), (int) num(s, "count", 12, 1, MAX_GIANT),
             s.has("form") && s.get("form").getAsString().equals("ring"),
-            num(s, "size", 12, 1, 60), num(s, "hold", 3, 0.5, 15), dots, glyph, num(s, "write", 1, 0.3, 10),
-            s.has("tail") && !s.get("tail").isJsonNull() ? color(s.get("tail").getAsString()) : null);
+            num(s, "size", 12, 1, 60), num(s, "hold", 3, 0, 15), dots, glyph, num(s, "write", 1, 0.3, 10),
+            s.has("tail") && !s.get("tail").isJsonNull() ? color(s.get("tail").getAsString()) : null,
+            path(s, "from", dots.size()), path(s, "to", dots.size()), num(s, "enter", 0.4, 0.1, 6), num(s, "exit", 1.5, 0.1, 6),
+            num(s, "spin", 0, -360, 360), num(s, "lean", 0, -90, 90), num(s, "reveal", 0, 0, 15));
+    }
+
+    /** 空列表表示没有；否则必须和点一一对应。 */
+    private static List<Vec> path(JsonObject s, String key, int size) {
+        List<Vec> list = new ArrayList<>();
+        for (JsonElement e : array(s, key)) {
+            JsonArray d = e.getAsJsonArray();
+            Vec v = new Vec(d.get(0).getAsDouble(), d.get(1).getAsDouble(), d.get(2).getAsDouble());
+            if (!(Math.abs(v.x()) <= 20 && Math.abs(v.y()) <= 20 && Math.abs(v.z()) <= 20)) throw new IllegalArgumentException("图案点超出范围");
+            list.add(v);
+        }
+        if (!list.isEmpty() && list.size() != size) throw new IllegalArgumentException(key + " 的点数和图案不一致");
+        return list;
     }
 
     private static JsonArray array(JsonObject o, String key) {

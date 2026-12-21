@@ -8,7 +8,7 @@ import org.bukkit.configuration.file.YamlConfiguration;
 
 record Config(int port, int maxRockets, int maxPerTick, int patternDotsPerTick, double viewDistance,
               double softMspt, double hardMspt,
-              boolean broadcast, String prefix, List<Integer> countdown) {
+              boolean broadcast, String prefix, List<Integer> countdown, boolean midnight) {
     private static final String DEFAULT = """
         # 改完执行 /jfw reload 生效
 
@@ -33,6 +33,9 @@ record Config(int port, int maxRockets, int maxPerTick, int patternDotsPerTick, 
         prefix: "<gold>[Jinkra Firework]</gold>"
         # 剩余多少秒时播报
         countdown: [10, 5, 3, 2, 1]
+
+        # 倒计时 10 秒时切换到午夜并锁定，放完从午夜继续
+        midnight: true
         """;
 
     static Config load(Path dir) throws IOException {
@@ -48,6 +51,7 @@ record Config(int port, int maxRockets, int maxPerTick, int patternDotsPerTick, 
             Math.max(Show.MAX_GIANT, y.getInt("max-per-tick", 24)), y.getInt("pattern-dots-per-tick", 200),
             y.getDouble("view-distance", 128), y.getDouble("soft-mspt", 35), y.getDouble("hard-mspt", 45),
             y.getBoolean("broadcast", true), y.getString("prefix", "<gold>[Jinkra Firework]</gold>"),
-            y.contains("countdown") ? y.getIntegerList("countdown") : List.of(10, 5, 3, 2, 1));
+            y.contains("countdown") ? y.getIntegerList("countdown") : List.of(10, 5, 3, 2, 1),
+            y.getBoolean("midnight", true));
     }
 }

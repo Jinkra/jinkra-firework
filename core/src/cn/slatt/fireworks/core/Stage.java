@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import org.bukkit.Bukkit;
 import org.bukkit.Color;
 import org.bukkit.FireworkEffect;
@@ -35,12 +36,14 @@ import org.bukkit.util.Vector;
 /** 播放引擎：按真实时间推进演出，并执行数量上限和降级。除注明外都在主线程调用。 */
 final class Stage {
     private static final String TAG = "jinkrafireworks";
-    private static final int GROW_REFRESH = 8, HOLD_REFRESH = 16;
 
     private final Scope scope;
     private final Store store;
     private final Config config;
     private final Announcer announcer;
+    private final Night night;
+    private final Set<World> darkened = new HashSet<>();
+    private final Predicate<Player> legacy = legacyClients();
     private final List<Run> runs = new ArrayList<>();
     private final Map<Long, Integer> tickets = new HashMap<>();
     private final Map<Shell, List<FireworkEffect>> effects = new IdentityHashMap<>();
@@ -52,6 +55,7 @@ final class Stage {
         this.scope = scope;
         this.store = store;
         this.config = config;
+        this.night = new Night(scope);
         scope.onClose(this::stopAll);
         scope.everyTick(this::tick);
         scope.on(ServerTickEndEvent.class, EventPriority.MONITOR,
@@ -181,6 +185,32 @@ final class Stage {
         for (World w : Bukkit.getWorlds()) w.removePluginChunkTickets(scope.plugin());
     }
 
+    /** 判断客户端是否低于 1.21.4。没有安装 ViaVersion 时所有人都是新版本。 */
+    private static Predicate<Player> legacyClients() {
+        var via = Bukkit.getPluginManager().getPlugin("ViaVersion");
+        if (via == null) return p -> false;
+        try {
+            ClassLoader loader = via.getClass().getClassLoader();
+            Object api = loader.loadClass("com.viaversion.viaversion.api.Via").getMethod("getAPI").invoke(null);
+            var version = loader.loadClass("com.viaversion.viaversion.api.ViaAPI").getMethod("getPlayerVersion", UUID.class);
+            return p -> {
+                try {
+                    int v = (int) version.invoke(api, p.getUniqueId());
+                    return v > 0 && v < 769;
+                } catch (ReflectiveOperationException e) {
+                    return false;
+                }
+            };
+        } catch (ReflectiveOperationException e) {
+            return p -> false;
+        }
+    }
+
+    /** 倒计时阶段提前切到午夜，需要每 tick 调用；停止调用就会恢复。 */
+    void darken(World world) {
+        darkened.add(world);
+    }
+
     boolean busy() {
         return !runs.isEmpty();
     }
@@ -206,6 +236,16 @@ final class Stage {
     private void tick() {
         tick++;
         spawnedThisTick = 0;
+        Set<World> dark = new HashSet<>(config.midnight() ? darkened : Set.of());
+        darkened.clear();
+        Set<UUID> viewers = new HashSet<>();
+        if (config.midnight()) {
+            for (Run r : runs) {
+                if (r.viewer == null) dark.add(r.show.world);
+                else viewers.add(r.viewer);
+            }
+        }
+        night.update(dark, viewers);
         if (runs.isEmpty()) return;
         for (Run r : runs) r.rockets.removeIf(f -> !f.isValid());
         for (Iterator<Run> it = runs.iterator(); it.hasNext(); ) {
@@ -320,7 +360,7 @@ final class Stage {
             });
             rockets.add(rocket);
             if (e.type() == Plan.Type.ROCKET && e.shell().tail() != null) {
-                tails.add(new Tail(rocket, e, step, new Particle.DustOptions(Color.fromRGB(e.shell().tail()), 2.5f)));
+                tails.add(new Tail(rocket, e, step, Color.fromRGB(e.shell().tail())));
             }
             spawnedThisTick++;
         }
@@ -375,19 +415,29 @@ final class Stage {
             }
         }
 
+        /** 能看到这个燃放、并且离得不太远的玩家。 */
+        List<Player> near(Location at, Event e) {
+            List<Player> list = new ArrayList<>();
+            for (Player p : all) {
+                if (sees(p, e) && p.getWorld() == at.getWorld()
+                    && p.getLocation().distanceSquared(at) <= config.viewDistance() * config.viewDistance()) list.add(p);
+            }
+            return list;
+        }
+
         boolean sees(Player p, Event e) {
             return !e.detail() || !noDetail.contains(p) && !(e.index() % 2 == 0 && halfDetail.contains(p));
         }
     }
 
-    /** 升空时的彩色光尾：每 tick 在火箭位置和半步之前各留一点。 */
+    /** 升空时的彩色光尾：每 tick 在火箭后方撒几点缓缓下落的光。 */
     private final class Tail {
         private final Firework rocket;
         private final Event event;
         private final Vec step;
-        private final Particle.DustOptions color;
+        private final Color color;
 
-        Tail(Firework rocket, Event event, Vec step, Particle.DustOptions color) {
+        Tail(Firework rocket, Event event, Vec step, Color color) {
             this.rocket = rocket;
             this.event = event;
             this.step = step;
@@ -397,56 +447,106 @@ final class Stage {
         /** 返回 false 表示火箭已经爆炸。 */
         boolean tick(Audience audience, int[] left) {
             if (!rocket.isValid()) return false;
-            if (left[0] < 2) return true;
-            left[0] -= 2;
-            Location at = rocket.getLocation();
-            for (Player p : audience.all) {
-                if (!audience.sees(p, event) || p.getWorld() != at.getWorld()
-                    || p.getLocation().distanceSquared(at) > config.viewDistance() * config.viewDistance()) continue;
-                for (double k = 0; k < 1; k += 0.5) {
-                    p.spawnParticle(Particle.DUST, at.getX() - step.x() * k, at.getY() - step.y() * k,
-                        at.getZ() - step.z() * k, 1, 0, 0, 0, 0, color, true);
-                }
-            }
+            if (left[0] < 1) return true;
+            left[0]--;
+            Location at = rocket.getLocation().subtract(step.x() * 0.5, step.y() * 0.5, step.z() * 0.5);
+            light(audience.near(at, event), at, at.clone().subtract(0, 2, 0), 22, color, 3, 0.2);
             return true;
         }
     }
 
-    /** 用彩色粉尘画出的图案，分散在多个 tick 里反复刷新。 */
+    /** 一处光点，从 from 匀速飞到 to，正好存在 life tick。旧客户端没有这种粒子，用原地的粉尘代替。 */
+    private void light(List<Player> viewers, Location from, Location to, int life, Color color, int count, double blur) {
+        Particle.Trail trail = new Particle.Trail(to, color, life);
+        for (Player p : viewers) {
+            if (legacy.test(p)) {
+                p.spawnParticle(Particle.DUST, from.getX(), from.getY(), from.getZ(), 1, 0, 0, 0, 0, new Particle.DustOptions(color, 2.5f), true);
+            } else {
+                p.spawnParticle(Particle.TRAIL, from.getX(), from.getY(), from.getZ(), count, blur, blur, blur, 0, trail, true);
+            }
+        }
+    }
+
+    /** 粒子图案：每个点先飞入，再停留或旋转，最后飞出。每个点只在需要时发送一次，由客户端负责移动。 */
     private final class PatternShow {
-        private static final long GROW_MS = 400;
+        private static final int STILL_TICKS = 40, SPIN_TICKS = 10, OVERLAP = 4;
+        private final Run run;
         private final Event event;
+        private final Shell shell;
         private final Location center;
-        private final Vec right;
-        private final Particle.DustOptions[] colors;
+        private final int enter, holdEnd, end;
+        /** due 是下一次需要发送的时刻，stage：0 未出现，1 停留，2 已飞出。 */
+        private final int[] due, stage;
+        private final double cosLean, sinLean;
+        private int cursor;
 
         PatternShow(Run run, Event event) {
+            this.run = run;
             this.event = event;
+            this.shell = event.shell();
             this.center = run.world(event.from());
-            this.right = new Vec(1, 0, 0).rotate(run.show.yaw);
-            this.colors = event.shell().dots().stream()
-                .map(d -> new Particle.DustOptions(Color.fromRGB(d.color()), 3f)).toArray(Particle.DustOptions[]::new);
+            this.enter = Math.max(1, (int) Math.round(shell.enter() * 20));
+            this.holdEnd = enter + (int) Math.round((shell.reveal() + shell.hold()) * 20);
+            this.end = holdEnd + (shell.to().isEmpty() ? 0 : 10);
+            int n = shell.dots().size();
+            this.due = new int[n];
+            this.stage = new int[n];
+            for (int i = 0; i < n; i++) due[i] = (int) (shell.reveal() * 20 * i / n);
+            this.cosLean = Math.cos(Math.toRadians(shell.lean()));
+            this.sinLean = Math.sin(Math.toRadians(shell.lean()));
+        }
+
+        /** 第 t tick 时第 i 个点的位置。飞入期间就按落点时刻的角度计算，衔接处不会跳。 */
+        private Location at(int i, double t) {
+            Show.Dot d = shell.dots().get(i);
+            double a = Math.toRadians(shell.spin() * Math.max(0, t - enter) / 20), c = Math.cos(a), s = Math.sin(a);
+            double x = d.x() * c - d.z() * s, z = d.x() * s + d.z() * c;
+            return world(new Vec(x, d.y() * cosLean - z * sinLean, d.y() * sinLean + z * cosLean));
+        }
+
+        private Location world(Vec v) {
+            Vec r = v.times(shell.size()).rotate(run.show.yaw);
+            return center.clone().add(r.x(), r.y(), r.z());
         }
 
         /** 返回 true 表示放完了。left 是本场演出本 tick 剩余的点数预算。 */
         boolean tick(long now, Audience audience, int[] left) {
-            double age = now - event.ms();
-            if (age >= event.shell().hold() * 1000) return true;
-            double t = Math.min(1, age / GROW_MS), scale = event.shell().size() * (1 - (1 - t) * (1 - t));
-            List<Player> viewers = new ArrayList<>();
-            for (Player p : audience.all) {
-                if (audience.sees(p, event) && p.getWorld() == center.getWorld()
-                    && p.getLocation().distanceSquared(center) <= config.viewDistance() * config.viewDistance()) viewers.add(p);
-            }
+            int t = (int) ((now - event.ms()) / 50), n = shell.dots().size();
+            if (t >= end) return true;
+            List<Player> viewers = audience.near(center, event);
             if (viewers.isEmpty()) return false;
-            List<Show.Dot> dots = event.shell().dots();
-            // 粉尘至少存在 24 tick，展开完成后可以放慢刷新，减少一半数据包
-            int refresh = age < 2 * GROW_MS ? GROW_REFRESH : HOLD_REFRESH;
-            for (int i = tick % refresh; i < dots.size() && left[0] > 0; i += refresh, left[0]--) {
-                Show.Dot d = dots.get(i);
-                double x = center.getX() + right.x() * d.x() * scale, y = center.getY() + d.y() * scale,
-                    z = center.getZ() + right.z() * d.x() * scale;
-                for (Player p : viewers) p.spawnParticle(Particle.DUST, x, y, z, 1, 0, 0, 0, 0, colors[i], true);
+            boolean leaving = t >= holdEnd;
+            for (int k = 0; k < n; k++) {
+                int i = (cursor + k) % n;
+                if (left[0] <= 0) {
+                    cursor = i;
+                    break;
+                }
+                Color color = Color.fromRGB(shell.dots().get(i).color());
+                if (leaving) {
+                    if (stage[i] == 2 || shell.to().isEmpty()) continue;
+                    stage[i] = 2;
+                    // 长短略有参差，散开时更自然
+                    int life = Math.max(2, (int) (shell.exit() * 20 * (0.75 + 0.25 * ((i * 7) % 10) / 9.0)));
+                    light(viewers, at(i, holdEnd), world(shell.to().get(i)), life, color, 2, 0.12);
+                } else if (t < due[i]) {
+                    continue;
+                } else if (stage[i] == 0) {
+                    stage[i] = 1;
+                    int life = Math.max(1, enter - (t - due[i]));
+                    Location from = shell.from().isEmpty() ? center : world(shell.from().get(i));
+                    boolean hold = shell.hold() > 0;
+                    light(viewers, from, at(i, t + life), life + (hold ? 1 : 0), color, 2, 0.12);
+                    due[i] = hold ? t + life : Integer.MAX_VALUE;
+                } else {
+                    // 第一次停留的时长错开，避免所有点挤在同一 tick 刷新
+                    int step = shell.spin() != 0 ? SPIN_TICKS : STILL_TICKS;
+                    if (t <= enter + shell.reveal() * 20 + 2) step = step / 2 + i % step;
+                    int life = Math.min(step + (shell.spin() != 0 ? 1 : OVERLAP), holdEnd - t + 1);
+                    light(viewers, at(i, t), at(i, t + life), life, color, 2, 0.12);
+                    due[i] = t + step;
+                }
+                left[0]--;
             }
             return false;
         }
