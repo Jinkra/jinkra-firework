@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JinkraFireworks 编辑器</title>
+<style>
+:root { --bg:#12141a; --panel:#1b1e27; --line:#2d3240; --text:#e4e7ee; --dim:#8d95a8; --accent:#ffb454; --bad:#ff6b6b; --ok:#6bd68f; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: grid; grid-template: auto minmax(0,1fr) 270px / 230px minmax(0,1fr) 300px; background: var(--bg); color: var(--text); font: 13px/1.5 system-ui, "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--panel); }
+header .gap { flex: 1; }
+aside { overflow: auto; padding: 10px; background: var(--panel); }
+#left { border-right: 1px solid var(--line); }
+#right { border-left: 1px solid var(--line); }
+#stage { position: relative; min-width: 0; min-height: 0; }
+#view { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+#viewbar { position: absolute; left: 8px; top: 8px; display: flex; gap: 6px; }
+#hint { position: absolute; left: 10px; bottom: 6px; color: var(--dim); pointer-events: none; }
+#bottom { grid-column: 1 / -1; border-top: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; }
+#transport { display: flex; gap: 8px; align-items: center; padding: 5px 10px; background: var(--panel); }
+#clock { font: 600 15px ui-monospace, Consolas, monospace; min-width: 92px; }
+#time { flex: 1; min-height: 0; width: 100%; touch-action: none; }
+button, select, input { font: inherit; color: var(--text); background: #262b38; border: 1px solid var(--line); border-radius: 5px; padding: 4px 9px; }
+button { cursor: pointer; } button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .4; cursor: default; }
+button.main { background: var(--accent); color: #221500; border-color: var(--accent); font-weight: 600; }
+button.on { border-color: var(--accent); color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+h2 { font-size: 13px; margin: 14px 0 6px; } h2:first-child { margin-top: 0; }
+.item { display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; margin-bottom: 4px; }
+.item span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item.on { background: #343b4e; }
+.dot { flex: none; width: 13px; height: 13px; border-radius: 50%; }
+.row { display: grid; grid-template-columns: 88px minmax(0,1fr); align-items: center; gap: 6px; margin-bottom: 6px; }
+.row input:not([type=checkbox]):not([type=color]), .row select { width: 100%; }
+.row input[type=checkbox] { justify-self: start; width: 16px; height: 16px; }
+.colors { display: flex; flex-wrap: wrap; gap: 4px; }
+input[type=color] { width: 30px; height: 26px; padding: 1px; }
+fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 0 0 8px; padding: 8px; } legend { color: var(--dim); }
+.dim { color: var(--dim); } .bad { color: var(--bad); } .ok { color: var(--ok); }
+.btns { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
+dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; width: min(430px, 92vw); }
+dialog::backdrop { background: #0009; }
+#toast { position: fixed; left: 50%; bottom: 290px; transform: translateX(-50%); background: #343b4e; padding: 8px 16px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 80vw; }
+#toast.show { opacity: 1; } #toast.err { background: #7a2b2b; }
+</style>
+</head>
+<body>
+<header>
+  <select id="showSel" aria-label="选择演出"></select>
+  <button id="new">新建</button>
+  <button id="save" class="main">保存到服务器</button>
+  <button id="import">导入</button><button id="export">导出</button>
+  <button id="undo" title="Ctrl+Z">撤销</button><button id="redo" title="Ctrl+Y">重做</button>
+  <span id="dirty" class="dim"></span>
+  <span class="gap"></span>
+  <span id="status" class="dim">离线编辑</span>
+  <select id="viewer" aria-label="试放给谁看"></select>
+  <button id="testAll">试放整场</button><button id="testHere">从此刻试放</button>
+  <button id="stop">全部停止</button>
+  <button id="sched">正式燃放 / 定时</button>
+  <input id="file" type="file" accept=".json" hidden>
+</header>
+<aside id="left"></aside>
+<main id="stage">
+  <canvas id="view"></canvas>
+  <div id="viewbar"><button id="front" class="on">正面</button><button id="top">俯视</button><button id="fit">适应画面</button></div>
+  <div id="hint"></div>
+</main>
+<aside id="right"></aside>
+<section id="bottom">
+  <div id="transport">
+    <button id="play" title="空格">▶ 播放</button><button id="home">回到开头</button>
+    <span id="clock">0:00.000</span>
+    <label>吸附 <select id="snap"><option value="50">0.05 秒</option><option value="100" selected>0.1 秒</option><option value="250">0.25 秒</option><option value="500">0.5 秒</option></select></label>
+    <button id="zoomOut" aria-label="缩小时间线">－</button><button id="zoomIn" aria-label="放大时间线">＋</button>
+    <span id="load" class="dim"></span>
+  </div>
+  <canvas id="time"></canvas>
+</section>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status"></div>
+<script>
+'use strict';
+// ───────── 基础 ─────────
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const clone = o => JSON.parse(JSON.stringify(o));
+const uid = p => p + Math.random().toString(36).slice(2, 8);
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) k === 'cls' ? e.className = v : k in e ? e[k] = v : e.setAttribute(k, v);
+  e.append(...kids.filter(k => k != null));
+  return e;
+}
+let toastTimer;
+function toast(text, err) {
+  $('toast').textContent = text; $('toast').className = 'show' + (err ? ' err' : '');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').className = '', err ? 6000 : 2500);
+}
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch { } } };
+
+// ───────── 模板 ─────────
+const SHAPES = { BALL: '小球', BALL_LARGE: '大球', STAR: '星形', CREEPER: '苦力怕', BURST: '散射' };
+const KINDS = { rocket: '单发', giant: '巨型（多发同爆）', pattern: '图案 / 文字' };
+const b = (shape, colors, fades = [], flicker = false, trail = false) => ({ shape, colors, fades, flicker, trail });
+const TEMPLATES = [
+  { name: '金色垂柳', kind: 'rocket', flight: 1.8, height: 36, bursts: [b('BALL_LARGE', ['#ffcf5c', '#ffe9a8'], ['#a86a1c'], false, true)] },
+  { name: '红金双层', kind: 'rocket', flight: 1.6, height: 32, bursts: [b('BALL_LARGE', ['#ff3b3b'], ['#ffcf5c']), b('BALL', ['#fff2c2'], [], true)] },
+  { name: '蓝紫渐变', kind: 'rocket', flight: 1.6, height: 32, bursts: [b('BALL_LARGE', ['#3f8cff', '#59e1ff'], ['#b45cff'])] },
+  { name: '银色闪烁', kind: 'rocket', flight: 1.2, height: 22, bursts: [b('BALL', ['#ffffff', '#cfe6ff'], [], true)] },
+  { name: '星形', kind: 'rocket', flight: 1.4, height: 28, bursts: [b('STAR', ['#ffe14d'], ['#ff8a3d'])] },
+  { name: '低空彗星', kind: 'rocket', flight: 0.8, height: 14, bursts: [b('BURST', ['#ffd27a', '#ffffff'], ['#ff7b39'])] },
+  { name: '巨型球', kind: 'giant', flight: 2.2, height: 48, radius: 9, count: 16, form: 'sphere', bursts: [b('BALL', ['#ff4d6d', '#ffd166'], ['#ffffff'])] },
+  { name: '巨型环', kind: 'giant', flight: 2, height: 42, radius: 10, count: 14, form: 'ring', bursts: [b('BALL', ['#4dd6ff'], ['#7b5cff'])] },
+  { name: '文字图案', kind: 'pattern', flight: 1.6, height: 40, size: 14, hold: 4, text: '2027', color1: '#fff3b0', color2: '#ff9f1c' },
+  { name: '爱心图案', kind: 'pattern', flight: 1.6, height: 36, size: 14, hold: 3, text: '♥', color1: '#ff8fab', color2: '#ff2d55' },
+];
+function newDoc(name) {
+  return { name, shells: TEMPLATES.map(t => withDots({ id: uid('s'), ...clone(t) })),
+    points: [-24, -12, 0, 12, 24].map((x, i) => ({ id: uid('p'), name: '点位 ' + (i + 1), x, y: 0, z: 0 })), cues: [] };
+}
+/** 把文字画到画布上取点；点太多就放大间距，直到不超过上限。 */
+function withDots(s) {
+  if (s.kind !== 'pattern') return s;
+  s.bursts = [];
+  const H = 72, c = document.createElement('canvas'), g = c.getContext('2d', { willReadFrequently: true });
+  const font = `900 ${H}px "Microsoft YaHei","Noto Sans CJK SC","Segoe UI Symbol",sans-serif`;
+  g.font = font;
+  c.width = Math.ceil(g.measureText(s.text || ' ').width) + 8; c.height = H * 1.3;
+  g.font = font; g.textBaseline = 'middle'; g.fillStyle = '#fff'; g.fillText(s.text || ' ', 4, c.height / 2);
+  const d = g.getImageData(0, 0, c.width, c.height).data;
+  const lerp = t => '#' + [1, 3, 5].map(i => Math.round(parseInt(s.color1.slice(i, i + 2), 16) * (1 - t) + parseInt(s.color2.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join('');
+  let pts = [];
+  for (let step = 3; step < 40; step++) {
+    pts = [];
+    for (let y = step >> 1; y < c.height; y += step) for (let x = step >> 1; x < c.width; x += step) if (d[(y * c.width + x) * 4 + 3] > 127) pts.push([x, y]);
+    if (pts.length <= 300) break;
+  }
+  if (!pts.length) { s.dots = []; return s; }
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), y0 = Math.min(...ys), y1 = Math.max(...ys), h = (y1 - y0) || 1, cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+  s.dots = pts.map(([x, y]) => [+((x - cx) / h).toFixed(3), +(0.5 - (y - y0) / h).toFixed(3), lerp((y - y0) / h)]);
+  return s;
+}
+
+// ───────── 状态 ─────────
+let doc = newDoc('新演出'), showId = 'new-show', rev = null, savedJson = null;
+let sel = { type: null, ids: [] };           // type: shell / point / cue
+let now = 0, playing = false, playFrom = 0, playAt = 0;
+let undoStack = [], redoStack = [], lastJson = JSON.stringify(doc), clipboard = [];
+let limits = { maxRockets: 150, maxPerTick: 24 }, online = false;
+let shots = [], loadBins = null, bounds = null, duration = 10000;
+
+/** 每次改动后调用。连续拖动只在结束时记一次撤销。 */
+function commit() {
+  const j = JSON.stringify(doc);
+  if (j !== lastJson) { undoStack.push(lastJson); if (undoStack.length > 200) undoStack.shift(); redoStack = []; lastJson = j; store.set('jfw-draft-' + showId, JSON.stringify({ rev, doc })); }
+  refresh();
+}
+function travel(from, to) {
+  if (!from.length) return;
+  to.push(lastJson); lastJson = from.pop(); doc = JSON.parse(lastJson); sel = { type: null, ids: [] };
+  store.set('jfw-draft-' + showId, JSON.stringify({ rev, doc })); refresh();
+}
+function refresh() { rebuild(); drawLists(); drawProps(); drawHeader(); dirtyView = dirtyTime = true; }
+const byId = (list, id) => list.find(x => x.id === id);
+
+// ───────── 展开成单发（与服务端 Plan.java 同一套规则）─────────
+function cluster(s, i) {
+  const n = s.count;
+  if (s.form === 'ring') { const a = 2 * Math.PI * i / n; return [Math.cos(a) * s.radius, Math.sin(a) * s.radius, 0]; }
+  const y = 1 - 2 * (i + .5) / n, r = Math.sqrt(1 - y * y), a = i * Math.PI * (3 - Math.sqrt(5));
+  return [r * Math.cos(a) * s.radius, y * s.radius, r * Math.sin(a) * s.radius];
+}
+function rebuild() {
+  shots = [];
+  for (const c of doc.cues) {
+    const s = byId(doc.shells, c.shell); if (!s) continue;
+    const ticks = Math.max(2, Math.round(s.flight * 20)); let order = 0;
+    for (const pid of c.points) {
+      const p = byId(doc.points, pid); if (!p) continue;
+      for (let j = 0; j < c.count; j++, order++) {
+        const t = (c.tilt + (c.count === 1 ? 0 : c.fan * (j / (c.count - 1) - .5))) * Math.PI / 180, q = c.pan * Math.PI / 180;
+        const launch = c.t + order * c.interval;
+        shots.push({ launch, burst: launch + ticks * 50, s, cue: c, from: [p.x, p.y, p.z], seed: shots.length,
+          apex: [p.x + Math.sin(t) * s.height, p.y + Math.cos(t) * Math.cos(q) * s.height, p.z + Math.cos(t) * Math.sin(q) * s.height] });
+      }
+    }
+  }
+  duration = Math.max(10000, ...shots.map(x => x.burst + 3000 + (x.s.kind === 'pattern' ? x.s.hold * 1000 : 0)));
+  const xs = [], ys = [], zs = [], add = (v, r) => { xs.push(v[0] - r, v[0] + r); ys.push(v[1] - r, v[1] + r); zs.push(v[2] - r, v[2] + r); };
+  doc.points.forEach(p => add([p.x, p.y, p.z], 2));
+  shots.forEach(x => add(x.apex, 7 + (x.s.kind === 'giant' ? x.s.radius : x.s.kind === 'pattern' ? x.s.size : 0)));
+  if (!xs.length) add([0, 0, 0], 20);
+  const mm = a => a.reduce(([lo, hi], v) => [Math.min(lo, v), Math.max(hi, v)], [Infinity, -Infinity]);
+  bounds = { x: mm(xs), y: mm(ys), z: mm(zs) };
+  computeLoad();
+}
+const SPARKS = { BALL: 98, BALL_LARGE: 386, STAR: 150, CREEPER: 160, BURST: 70 };
+/** 一层爆炸在第 k tick 的火花数。拖尾会不断产生新火花，是客户端卡顿的主要来源。 */
+function sparkCount(bu, k) {
+  if (k > 54) return 0;
+  let n = 1;
+  if (bu.trail) for (let a = 0; a <= Math.min(k, 26); a += 2) if (k - a < 27) n++;
+  return SPARKS[bu.shape] * n;
+}
+/** 按 0.1 秒统计：同时存在的火箭、单 tick 最多生成数、客户端火花数。 */
+function computeLoad() {
+  const n = Math.ceil(duration / 100) + 1, rockets = new Float32Array(n), sparks = new Float32Array(n), perTick = new Map();
+  const spawn = (ms, k) => { const t = Math.floor(ms / 50); perTick.set(t, (perTick.get(t) || 0) + k); };
+  for (const x of shots) {
+    const many = x.s.kind === 'giant' ? x.s.count : 1;
+    spawn(x.launch, 1); if (many > 1) spawn(x.burst - 100, many);
+    for (let i = Math.floor(x.launch / 100); i * 100 < x.burst && i < n; i++) rockets[i] += i * 100 >= x.burst - 100 ? many : 1;
+    if (x.s.kind === 'pattern') for (let i = Math.floor(x.burst / 100); i * 100 < x.burst + x.s.hold * 1000 && i < n; i++) sparks[i] += x.s.dots.length * 5;
+    else for (let i = Math.ceil(x.burst / 100), k; i < n && (k = i * 2 - x.burst / 50) <= 54; i++) for (const bu of x.s.bursts) sparks[i] += many * sparkCount(bu, k);
+  }
+  const peak = a => a.reduce((m, v) => Math.max(m, v), 0);
+  loadBins = { rockets, sparks, peakR: peak(rockets), peakS: peak(sparks), peakT: Math.max(0, ...perTick.values()) };
+  const r = loadBins.peakR > limits.maxRockets, t = loadBins.peakT > limits.maxPerTick, s = loadBins.peakS > 16000;
+  $('load').textContent = `峰值：火箭 ${loadBins.peakR}/${limits.maxRockets}，单 tick ${loadBins.peakT}/${limits.maxPerTick}，火花约 ${Math.round(loadBins.peakS)}`
+    + (r || t ? '：超过上限，会被顺延或跳过' : s ? '：火花过多，玩家电脑会卡，请错开时间或减少拖尾' : '');
+  $('load').className = r || t || s ? 'bad' : 'dim';
+}
+
+// ───────── 预览画布 ─────────
+const view = $('view'), vg = view.getContext('2d');
+let topView = false, cam = null, dirtyView = true, dirtyTime = true;
+function size(c, g) {
+  const r = c.getBoundingClientRect(), d = devicePixelRatio || 1, w = Math.round(r.width * d), h = Math.round(r.height * d);
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  g.setTransform(d, 0, 0, d, 0, 0); return [r.width, r.height];
+}
+function fit() {
+  const r = view.getBoundingClientRect(), v = topView ? bounds.z : bounds.y;
+  const k = Math.min(r.width / (bounds.x[1] - bounds.x[0] + 10), (r.height - 50) / (v[1] - v[0] + 10));
+  cam = { k: clamp(k, .5, 40), x: (bounds.x[0] + bounds.x[1]) / 2, y: (v[0] + v[1]) / 2 }; dirtyView = true;
+}
+const project = (p, w, h) => [w / 2 + (p[0] - cam.x) * cam.k, h / 2 - ((topView ? p[2] : p[1]) - cam.y) * cam.k];
+function rnd(seed) { let a = seed * 2654435761 >>> 0; return () => { a = a + 0x6D2B79F5 >>> 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const dirCache = new Map();
+/** 每种形状的初速度方向表，单位：格/tick。 */
+function directions(shape, variant) {
+  const key = shape + variant % 8; if (dirCache.has(key)) return dirCache.get(key);
+  const r = rnd(variant % 8 + 1), out = [];
+  const outline = (pts, sp) => { for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; for (let k = 0; k < 14; k++) { const t = k / 14; out.push([(p[0] + (q[0] - p[0]) * t) * sp, (p[1] + (q[1] - p[1]) * t) * sp, (r() - .5) * .04]); } } };
+  if (shape === 'BALL' || shape === 'BALL_LARGE') {
+    const n = shape === 'BALL' ? 98 : 260, sp = shape === 'BALL' ? .25 : .5;
+    for (let i = 0; i < n; i++) { const y = 1 - 2 * (i + .5) / n, q = Math.sqrt(1 - y * y), a = i * 2.39996 + variant, v = sp * (.9 + r() * .2); out.push([q * Math.cos(a) * v, y * v, q * Math.sin(a) * v]); }
+  } else if (shape === 'STAR') outline(Array.from({ length: 10 }, (_, i) => { const a = Math.PI / 2 + i * Math.PI / 5, q = i % 2 ? .4 : 1; return [Math.cos(a) * q, Math.sin(a) * q]; }), .5);
+  else if (shape === 'CREEPER') { for (const [x, y, w, h] of [[-.7, .1, .4, .5], [.3, .1, .4, .5], [-.2, -.4, .4, .5], [-.45, -.8, .3, .55], [.15, -.8, .3, .55]]) for (let i = 0; i < 30; i++) out.push([(x + r() * w) * .5, (y + r() * h) * .5, (r() - .5) * .04]); }
+  else for (let i = 0; i < 70; i++) out.push([(r() - .5) * .35, r() * .45, (r() - .5) * .35]);
+  dirCache.set(key, out); return out;
+}
+const travelled = k => (1 - .91 ** k) / .09;                        // 空气阻力 0.91
+const fallen = k => .0444 * (k - travelled(k) * .91);               // 重力 0.004/tick
+const mix = (a, c, t) => { const f = i => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(c.slice(i, i + 2), 16) * t); return `rgb(${f(1)},${f(3)},${f(5)})`; };
+function drawBurst(g, w, h, c, bursts, k, seed) {
+  bursts.forEach((bu, layer) => {
+    const dirs = directions(bu.shape, seed + layer), d = travelled(k), f = fallen(k), d0 = travelled(Math.max(0, k - (bu.trail ? 9 : 2))), f0 = fallen(Math.max(0, k - (bu.trail ? 9 : 2)));
+    g.globalAlpha = clamp((54 - k) / 22, 0, 1); g.lineWidth = clamp(cam.k * .16, 1, 4);
+    bu.colors.forEach((col, ci) => {
+      const fade = bu.fades.length ? bu.fades[ci % bu.fades.length] : col;
+      g.strokeStyle = mix(col, fade, clamp((k - 20) / 24, 0, 1)); g.beginPath();
+      for (let i = ci; i < dirs.length; i += bu.colors.length) {
+        if (bu.flicker && k > 18 && (i * 7 + Math.floor(k / 2)) % 3 === 0) continue;
+        const v = dirs[i], a = project([c[0] + v[0] * d0, c[1] + v[1] * d0 - f0, c[2] + v[2] * d0], w, h), z = project([c[0] + v[0] * d, c[1] + v[1] * d - f, c[2] + v[2] * d], w, h);
+        g.moveTo(a[0], a[1]); g.lineTo(z[0] + .5, z[1] + .5);
+      }
+      g.stroke();
+    });
+  });
+  g.globalAlpha = 1;
+}
+function drawView() {
+  const [w, h] = size(view, vg), g = vg; if (!cam) fit();
+  g.fillStyle = '#080a12'; g.fillRect(0, 0, w, h);
+  g.strokeStyle = '#1a2030'; g.lineWidth = 1; g.fillStyle = '#5c6580'; g.font = '11px system-ui';
+  const step = [1, 2, 5, 10, 20, 50, 100].find(s => s * cam.k > 45) || 100;
+  for (let x = Math.ceil((cam.x - w / 2 / cam.k) / step) * step; x < cam.x + w / 2 / cam.k; x += step) { const X = w / 2 + (x - cam.x) * cam.k; g.beginPath(); g.moveTo(X, 0); g.lineTo(X, h); g.stroke(); g.fillText(x, X + 3, h - 24); }
+  for (let y = Math.ceil((cam.y - h / 2 / cam.k) / step) * step; y < cam.y + h / 2 / cam.k; y += step) { const Y = h / 2 - (y - cam.y) * cam.k; g.beginPath(); g.moveTo(0, Y); g.lineTo(w, Y); g.stroke(); g.fillText(y, 4, Y - 3); }
+  g.strokeStyle = '#46506b'; g.beginPath(); { const y = project([0, 0, 0], w, h)[1]; g.moveTo(0, y); g.lineTo(w, y); } g.stroke();
+  // 选中条目的飞行路线
+  g.setLineDash([4, 5]);
+  if (sel.type === 'cue') for (const x of shots) if (sel.ids.includes(x.cue.id)) { const a = project(x.from, w, h), z = project(x.apex, w, h); g.strokeStyle = '#ffb45488'; g.beginPath(); g.moveTo(...a); g.lineTo(...z); g.stroke(); }
+  g.setLineDash([]);
+  for (const x of shots) {
+    if (now < x.launch || now > x.burst + 15000) continue;
+    if (now < x.burst) {
+      const t = (now - x.launch) / (x.burst - x.launch), at = u => project([0, 1, 2].map(i => x.from[i] + (x.apex[i] - x.from[i]) * u), w, h), a = at(Math.max(0, t - .12)), z = at(t);
+      g.strokeStyle = '#ffd9a0'; g.lineWidth = 2; g.beginPath(); g.moveTo(...a); g.lineTo(...z); g.stroke();
+    } else if (x.s.kind === 'pattern') {
+      const age = now - x.burst; if (age > x.s.hold * 1000) continue;
+      const q = Math.min(1, age / 400), sc = x.s.size * (1 - (1 - q) ** 2), r = clamp(cam.k * .22, 1.2, 6);
+      for (const d of x.s.dots) { const p = project([x.apex[0] + d[0] * sc, x.apex[1] + d[1] * sc, x.apex[2]], w, h); g.fillStyle = d[2]; g.fillRect(p[0] - r, p[1] - r, r * 2, r * 2); }
+    } else {
+      const k = (now - x.burst) / 50; if (k > 54) continue;
+      if (x.s.kind === 'giant') for (let i = 0; i < x.s.count; i++) { const o = cluster(x.s, i); drawBurst(g, w, h, [x.apex[0] + o[0], x.apex[1] + o[1], x.apex[2] + o[2]], x.s.bursts, k, x.seed + i); }
+      else drawBurst(g, w, h, x.apex, x.s.bursts, k, x.seed);
+    }
+  }
+  for (const p of doc.points) { const [X, Y] = project([p.x, p.y, p.z], w, h), on = sel.type === 'point' && sel.ids.includes(p.id); g.fillStyle = on ? '#ffb454' : '#7fd1ff'; g.beginPath(); g.arc(X, Y, on ? 7 : 5, 0, 7); g.fill(); g.fillStyle = '#aab3c8'; g.fillText(p.name, X + 9, Y + 4); }
+  $('hint').textContent = (topView ? '俯视：上方远离观众' : '正面：观众视角') + ' · 拖动蓝点移动发射点 · 拖动空白平移 · 滚轮缩放 · 单位为格';
+}
+let grab = null;
+view.onpointerdown = e => {
+  view.setPointerCapture(e.pointerId);
+  const r = view.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const p = doc.points.find(p => { const q = project([p.x, p.y, p.z], r.width, r.height); return Math.hypot(q[0] - x, q[1] - y) < 12; });
+  if (p) select('point', p.id, e.shiftKey);
+  grab = { p, x, y, cam: { ...cam }, o: p && { ...p } };
+};
+view.onpointermove = e => {
+  if (!grab) return;
+  const r = view.getBoundingClientRect(), dx = (e.clientX - r.left - grab.x) / cam.k, dy = (e.clientY - r.top - grab.y) / cam.k;
+  if (grab.p) {
+    const half = v => Math.round(v * 2) / 2;
+    grab.p.x = clamp(half(grab.o.x + dx), -200, 200);
+    if (topView) grab.p.z = clamp(half(grab.o.z - dy), -200, 200); else grab.p.y = clamp(half(grab.o.y - dy), -64, 200);
+    rebuild(); drawProps();
+  } else { cam.x = grab.cam.x - dx; cam.y = grab.cam.y + dy; }
+  dirtyView = true;
+};
+view.onpointerup = view.onpointercancel = () => { if (grab?.p) commit(); grab = null; };
+view.addEventListener('wheel', e => { e.preventDefault(); cam.k = clamp(cam.k * (e.deltaY < 0 ? 1.12 : .89), .5, 60); dirtyView = true; }, { passive: false });
+
+// ───────── 时间线 ─────────
+const time = $('time'), tg = time.getContext('2d'), TRACKS = 6, RULER = 20, ROW = 26;
+let pps = 60, scroll = 0;                                            // 每秒像素、左侧起始毫秒
+const T2X = t => 8 + (t - scroll) / 1000 * pps, X2T = x => (x - 8) / pps * 1000 + scroll;
+const snap = t => Math.max(0, Math.round(t / +$('snap').value) * +$('snap').value);
+const cueEnd = c => { const s = byId(doc.shells, c.shell); return c.t + (s ? s.flight * 1000 : 0) + Math.max(0, c.count * c.points.length - 1) * c.interval; };
+const shellColor = s => s.kind === 'pattern' ? s.color2 : s.bursts[0]?.colors[0] || '#888';
+function drawTime() {
+  const [w, h] = size(time, tg), g = tg;
+  g.fillStyle = '#151821'; g.fillRect(0, 0, w, h); g.font = '11px system-ui';
+  for (let i = 0; i < TRACKS; i++) { g.fillStyle = i % 2 ? '#181c26' : '#1c202b'; g.fillRect(0, RULER + i * ROW, w, ROW); }
+  const step = [.1, .25, .5, 1, 2, 5, 10, 30, 60, 300].find(s => s * pps > 60) || 600;
+  for (let s = Math.floor(scroll / 1000 / step) * step; T2X(s * 1000) < w; s += step) { const x = T2X(s * 1000); g.fillStyle = '#2d3240'; g.fillRect(x, 0, 1, h); g.fillStyle = '#8d95a8'; g.fillText(+s.toFixed(2) + ' 秒', x + 3, 13); }
+  for (const c of doc.cues) {
+    const s = byId(doc.shells, c.shell); if (!s) continue;
+    const x = T2X(c.t), x1 = Math.max(x + 10, T2X(cueEnd(c))), y = RULER + c.track * ROW + 3, on = sel.type === 'cue' && sel.ids.includes(c.id);
+    if (x1 < 0 || x > w) continue;
+    g.globalAlpha = c.detail ? .45 : .85; g.fillStyle = shellColor(s); g.beginPath(); g.roundRect(x, y, x1 - x, ROW - 6, 4); g.fill(); g.globalAlpha = 1;
+    g.fillStyle = '#fff'; g.fillRect(T2X(c.t + s.flight * 1000) - 1, y, 2, ROW - 6);   // 白线：第一发爆炸
+    if (on) { g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke(); }
+    const n = c.count * c.points.length, label = s.name + (n > 1 ? ' ×' + n : ''); g.lineWidth = 3; g.strokeStyle = '#000a'; g.strokeText(label, x + 5, y + 14); g.fillText(label, x + 5, y + 14);
+  }
+  if (shellDrag?.over) {
+    const s = byId(doc.shells, shellDrag.id), { t, track } = shellDrag.over, x = T2X(t), y = RULER + track * ROW + 3, w1 = Math.max(10, s.flight * pps);
+    g.globalAlpha = .6; g.fillStyle = shellColor(s); g.beginPath(); g.roundRect(x, y, w1, ROW - 6, 4); g.fill(); g.globalAlpha = 1;
+    g.strokeStyle = '#fff'; g.lineWidth = 1; g.stroke(); g.fillStyle = '#fff'; g.fillText((t / 1000).toFixed(2) + ' 秒', x + w1 + 5, y + 14);
+  }
+  // 负载条
+  const y0 = RULER + TRACKS * ROW + 4, H = Math.max(10, h - y0 - 4);
+  g.fillStyle = '#8d95a8'; g.fillText('负载', 3, y0 + 10);
+  for (let x = 8; x < w; x++) {
+    const i = Math.floor(X2T(x) / 100); if (i < 0 || i >= loadBins.rockets.length) continue;
+    const v = Math.max(loadBins.rockets[i] / limits.maxRockets, loadBins.sparks[i] / 16000);
+    if (v > 0) { g.fillStyle = v > 1 ? '#ff6b6b' : v > .6 ? '#ffb454' : '#4f9d6b'; const q = Math.min(1, v) * H; g.fillRect(x, y0 + H - q, 1, q); }
+  }
+  if (box) { g.strokeStyle = '#ffb454'; g.lineWidth = 1; g.strokeRect(box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0); }
+  const px = T2X(now); g.fillStyle = '#ffb454'; g.fillRect(px - 1, 0, 2, h);
+}
+let drag = null, box = null;
+const cueAt = (x, y) => { const tr = Math.floor((y - RULER) / ROW); return [...doc.cues].reverse().find(c => c.track === tr && x >= T2X(c.t) && x <= Math.max(T2X(c.t) + 10, T2X(cueEnd(c)))); };
+time.onpointerdown = e => {
+  time.setPointerCapture(e.pointerId);
+  const r = time.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  if (y < RULER) { drag = { seek: true }; seek(X2T(x)); return; }
+  const c = cueAt(x, y);
+  if (c) {
+    if (e.shiftKey || !(sel.type === 'cue' && sel.ids.includes(c.id))) select('cue', c.id, e.shiftKey);
+    drag = { x, y, base: c.t, items: doc.cues.filter(q => sel.ids.includes(q.id)).map(q => ({ q, t: q.t, track: q.track })) };
+  } else { drag = { box: true }; box = { x0: x, y0: y, x1: x, y1: y }; }
+};
+time.onpointermove = e => {
+  if (!drag) return;
+  const r = time.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  if (drag.seek) seek(X2T(x));
+  else if (drag.box) { box.x1 = x; box.y1 = y; dirtyTime = true; }
+  else {
+    if (Math.abs(x - drag.x) + Math.abs(y - drag.y) < 4 && !drag.moved) return;
+    drag.moved = true;
+    const dt = snap(drag.base + (x - drag.x) / pps * 1000) - drag.base, dy = Math.round((y - drag.y) / ROW);
+    for (const i of drag.items) { i.q.t = clamp(i.t + dt, 0, 3600000); i.q.track = clamp(i.track + dy, 0, TRACKS - 1); }
+    rebuild(); drawProps(); dirtyView = dirtyTime = true;
+  }
+};
+time.onpointerup = time.onpointercancel = () => {
+  if (drag?.box) {
+    const [a, c] = [Math.min(box.x0, box.x1), Math.max(box.x0, box.x1)], [d, f] = [Math.min(box.y0, box.y1), Math.max(box.y0, box.y1)];
+    if (c - a < 4 && f - d < 4) { seek(X2T(a)); sel = { type: null, ids: [] }; }
+    else sel = { type: 'cue', ids: doc.cues.filter(q => { const y = RULER + q.track * ROW; return T2X(cueEnd(q)) >= a && T2X(q.t) <= c && y + ROW >= d && y <= f; }).map(q => q.id) };
+    box = null; refresh();
+  } else if (drag?.moved) commit();
+  drag = null;
+};
+// 从左侧列表把烟花弹拖进时间线
+let shellDrag = null;
+addEventListener('pointermove', e => {
+  if (!shellDrag) return;
+  if (!shellDrag.moved && Math.hypot(e.clientX - shellDrag.x, e.clientY - shellDrag.y) < 5) return;
+  shellDrag.moved = true; document.body.style.cursor = 'grabbing';
+  const r = time.getBoundingClientRect(), inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  shellDrag.over = inside ? { t: snap(X2T(e.clientX - r.left)), track: clamp(Math.floor((e.clientY - r.top - RULER) / ROW), 0, TRACKS - 1) } : null;
+  dirtyTime = true;
+});
+function endShellDrag(drop) {
+  const d = shellDrag; if (!d) return;
+  shellDrag = null; document.body.style.cursor = ''; dirtyTime = true;
+  if (drop && d.over) addCue(d.id, d.over.t, d.over.track);
+}
+addEventListener('pointerup', () => endShellDrag(true));
+addEventListener('pointercancel', () => endShellDrag(false));
+addEventListener('keydown', e => { if (e.key === 'Escape') endShellDrag(false); });
+time.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (e.ctrlKey) zoom(e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX - time.getBoundingClientRect().left);
+  else { scroll = clamp(scroll + (e.deltaY + e.deltaX) / pps * 1000, 0, duration); dirtyTime = true; }
+}, { passive: false });
+function zoom(f, x = T2X(now)) { const t = X2T(x); pps = clamp(pps * f, 2, 600); scroll = Math.max(0, t - (x - 8) / pps * 1000); dirtyTime = true; }
+function seek(t) { now = clamp(t, 0, duration); if (playing) { playFrom = now; playAt = performance.now(); } dirtyView = dirtyTime = true; }
+function toggle() { playing = !playing; if (playing) { if (now >= duration - 50) now = 0; playFrom = now; playAt = performance.now(); } $('play').textContent = playing ? '⏸ 暂停' : '▶ 播放'; }
+
+function frame() {
+  if (playing) {
+    now = playFrom + performance.now() - playAt;
+    if (now >= duration) { now = duration; toggle(); }
+    const w = time.clientWidth; if (T2X(now) > w - 40 || T2X(now) < 0) scroll = Math.max(0, now - 1000);
+    dirtyView = dirtyTime = true;
+  }
+  if (dirtyView) { dirtyView = false; drawView(); $('clock').textContent = Math.floor(now / 60000) + ':' + (now % 60000 / 1000).toFixed(3).padStart(6, '0'); }
+  if (dirtyTime) { dirtyTime = false; drawTime(); }
+  requestAnimationFrame(frame);
+}
+
+// ───────── 左侧列表 ─────────
+function select(type, id, add) {
+  if (add && sel.type === type) sel.ids = sel.ids.includes(id) ? sel.ids.filter(x => x !== id) : [...sel.ids, id];
+  else sel = { type, ids: [id] };
+  drawLists(); drawProps(); dirtyView = dirtyTime = true;
+}
+/** 不指定时刻和轨道时，放到播放头处的第一条空轨道。 */
+function addCue(shell, at = now, row = null) {
+  const points = sel.type === 'point' && sel.ids.length ? [...sel.ids] : doc.points[0] ? [doc.points[Math.floor(doc.points.length / 2)].id] : [];
+  if (!points.length) return toast('请先添加发射点', true);
+  const t = snap(at), s = byId(doc.shells, shell);
+  let track = row ?? 0; if (row === null) while (track < TRACKS - 1 && doc.cues.some(c => c.track === track && c.t < t + s.flight * 1000 && cueEnd(c) > t)) track++;
+  const c = { id: uid('c'), t, shell, points, tilt: 0, pan: 0, count: 1, interval: 0, fan: 0, detail: false, track };
+  doc.cues.push(c); sel = { type: 'cue', ids: [c.id] }; commit();
+}
+function drawLists() {
+  const L = $('left'); const y = L.scrollTop; L.replaceChildren();
+  const list = (type, items, dot) => items.map(i => { const q = el('button', { cls: 'item' + (sel.type === type && sel.ids.includes(i.id) ? ' on' : ''), onclick: e => select(type, i.id, e.shiftKey) }, dot(i), el('span', { textContent: i.name })); if (type === 'shell') { q.ondblclick = () => addCue(i.id); q.onpointerdown = e => { if (e.button === 0) shellDrag = { id: i.id, x: e.clientX, y: e.clientY, over: null }; }; q.style.touchAction = 'none'; } return q; });
+  const dot = c => { const d = el('i', { cls: 'dot' }); d.style.background = c; return d; };
+  L.append(el('h2', { textContent: '烟花弹（拖到时间线，或双击）' }), ...list('shell', doc.shells, s => dot(shellColor(s))));
+  const add = el('select', { 'aria-label': '从模板新建烟花弹', onchange: () => { const s = withDots({ id: uid('s'), ...clone(TEMPLATES[add.value]) }); doc.shells.push(s); sel = { type: 'shell', ids: [s.id] }; commit(); } }, el('option', { textContent: '＋ 从模板新建…', value: '' }), ...TEMPLATES.map((t, i) => el('option', { textContent: t.name, value: i })));
+  L.append(add, el('h2', { textContent: '发射点（Shift 多选）' }), ...list('point', doc.points, () => dot('#7fd1ff')),
+    el('button', { textContent: '＋ 发射点', onclick: () => { const p = { id: uid('p'), name: '点位 ' + (doc.points.length + 1), x: 0, y: 0, z: 0 }; doc.points.push(p); sel = { type: 'point', ids: [p.id] }; commit(); } }));
+  L.scrollTop = y;
+}
+
+// ───────── 右侧参数 ─────────
+function row(label, input) { return el('label', { cls: 'row' }, el('span', { textContent: label }), input); }
+function number(o, key, label, min, max, step = 1, after) {
+  const i = el('input', { type: 'number', min, max, step, value: +(+o[key]).toFixed(3) });
+  i.onchange = () => { const v = parseFloat(i.value); if (Number.isFinite(v)) { o[key] = clamp(step === 1 ? Math.round(v) : v, min, max); after?.(); } commit(); };
+  return row(label, i);
+}
+function text(o, key, label, after) { const i = el('input', { value: o[key], maxLength: 40, onchange: () => { o[key] = i.value; after?.(); commit(); } }); return row(label, i); }
+function check(o, key, label) { const i = el('input', { type: 'checkbox', checked: !!o[key], onchange: () => { o[key] = i.checked; commit(); } }); return row(label, i); }
+function choose(o, key, label, options, after) { const i = el('select', { onchange: () => { o[key] = i.value; after?.(); commit(); } }, ...Object.entries(options).map(([value, textContent]) => el('option', { value, textContent }))); i.value = o[key]; return row(label, i); }
+function colors(o, key, label, min) {
+  const box = el('div', { cls: 'colors' }, ...o[key].map((c, n) => { const i = el('input', { type: 'color', value: c, title: '右键删除', onchange: () => { o[key][n] = i.value; commit(); } }); i.oncontextmenu = e => { e.preventDefault(); if (o[key].length > min) { o[key].splice(n, 1); commit(); } }; return i; }),
+    o[key].length < 16 ? el('button', { textContent: '＋', onclick: () => { o[key].push('#ffffff'); commit(); } }) : null,
+    o[key].length > min ? el('button', { textContent: '－', title: '删除最后一个', onclick: () => { o[key].pop(); commit(); } }) : null);
+  return el('div', { cls: 'row' }, el('span', { textContent: label }), box);
+}
+function drawProps() {
+  const R = $('right'), y = R.scrollTop; if (R.contains(document.activeElement) && drag) return;
+  R.replaceChildren();
+  if (sel.type === 'shell' && byId(doc.shells, sel.ids[0])) shellProps(R, byId(doc.shells, sel.ids[0]));
+  else if (sel.type === 'point' && sel.ids.length) pointProps(R, doc.points.filter(p => sel.ids.includes(p.id)));
+  else if (sel.type === 'cue' && sel.ids.length) cueProps(R, doc.cues.filter(c => sel.ids.includes(c.id)));
+  else R.append(el('h2', { textContent: '演出' }), text(doc, 'name', '名称'),
+    el('p', { cls: 'dim', textContent: `${doc.cues.length} 个条目，共 ${shots.length} 发。范围约 ${Math.round(bounds.x[1] - bounds.x[0])}×${Math.round(bounds.y[1] - bounds.y[0])}×${Math.round(bounds.z[1] - bounds.z[0])} 格（宽×高×深）` }),
+    el('h2', { textContent: '操作' }), el('p', { cls: 'dim', textContent: '把左侧烟花弹拖到时间线上想要的时刻，或双击放到播放头位置。先选中发射点再放，就从选中的点位一起放。空格播放，Ctrl+滚轮缩放时间线，Ctrl+C/V 复制粘贴，Ctrl+D 原地复制，Delete 删除。时间线里白线是爆炸时刻。' }),
+    el('p', { cls: 'dim', textContent: '画面是近似模拟，最终效果以游戏内试放为准。' }));
+  R.scrollTop = y;
+}
+function shellProps(R, s) {
+  const again = () => withDots(s);
+  R.append(el('h2', { textContent: '烟花弹' }), text(s, 'name', '名称'), choose(s, 'kind', '类型', KINDS, () => {
+    if (s.kind === 'pattern') { Object.assign(s, { size: 14, hold: 3, text: '2027', color1: '#fff3b0', color2: '#ff9f1c', ...s }); again(); }
+    else { delete s.dots; if (!s.bursts.length) s.bursts = [b('BALL', ['#ffffff'])]; if (s.kind === 'giant') Object.assign(s, { radius: 9, count: 14, form: 'sphere', ...s }); }
+  }), number(s, 'flight', '升空秒数', .1, 6, .05), number(s, 'height', '升空高度', 0, 150));
+  if (s.kind === 'giant') R.append(choose(s, 'form', '排列', { sphere: '球形', ring: '环形' }), number(s, 'radius', '半径', 0, 40, .5), number(s, 'count', '发数', 1, 20));
+  if (s.kind === 'pattern') R.append(text(s, 'text', '文字', again), number(s, 'size', '高度（格）', 1, 60), number(s, 'hold', '停留秒数', .5, 15, .1), colors2(s, again), el('p', { cls: 'dim', textContent: `${s.dots.length} 个点（最多 300）。字多时会变稀疏，建议一两个字一发。` }));
+  else {
+    s.bursts.forEach((bu, n) => R.append(el('fieldset', {}, el('legend', { textContent: `第 ${n + 1} 层爆炸` }), choose(bu, 'shape', '形状', SHAPES), colors(bu, 'colors', '颜色', 1), colors(bu, 'fades', '渐变到', 0), check(bu, 'flicker', '闪烁'), check(bu, 'trail', '拖尾（较卡）'),
+      s.bursts.length > 1 ? el('button', { textContent: '删除这层', onclick: () => { s.bursts.splice(n, 1); commit(); } }) : null)));
+    if (s.bursts.length < 8) R.append(el('button', { textContent: '＋ 加一层爆炸', onclick: () => { s.bursts.push(b('BALL', ['#ffffff'])); commit(); } }));
+  }
+  R.append(el('div', { cls: 'btns' }, el('button', { cls: 'main', textContent: '放到时间线', onclick: () => addCue(s.id) }), el('button', { textContent: '复制', onclick: () => { const q = { ...clone(s), id: uid('s'), name: s.name + ' 副本' }; doc.shells.push(q); sel.ids = [q.id]; commit(); } }), el('button', { textContent: '删除', onclick: remove })));
+}
+function colors2(s, again) {
+  const mk = k => { const i = el('input', { type: 'color', value: s[k], onchange: () => { s[k] = i.value; again(); commit(); } }); return i; };
+  return el('div', { cls: 'row' }, el('span', { textContent: '上下渐变' }), el('div', { cls: 'colors' }, mk('color1'), mk('color2')));
+}
+function pointProps(R, ps) {
+  R.append(el('h2', { textContent: ps.length > 1 ? `${ps.length} 个发射点` : '发射点' }));
+  if (ps.length === 1) R.append(text(ps[0], 'name', '名称'), number(ps[0], 'x', '左右', -200, 200, .5), number(ps[0], 'y', '高低', -64, 200, .5), number(ps[0], 'z', '远近', -200, 200, .5));
+  R.append(el('p', { cls: 'dim', textContent: '坐标相对游戏内选定的位置。左右：正数在观众右边；远近：正数离观众更远。' }), el('button', { textContent: '删除', onclick: remove }));
+}
+function cueProps(R, cs) {
+  // 多选时编辑第一个的值，改动应用到全部
+  const c = clone(cs[0]), one = cs.length === 1, apply = k => () => cs.forEach(q => q[k] = clone(c[k]));
+  c.sec = c.t / 1000;
+  R.append(el('h2', { textContent: one ? '燃放条目' : `${cs.length} 个燃放条目（改动会应用到全部）` }), choose(c, 'shell', '烟花弹', Object.fromEntries(doc.shells.map(s => [s.id, s.name])), apply('shell')));
+  if (one) R.append(number(c, 'sec', '升空时刻', 0, 3600, .05, () => cs[0].t = Math.round(c.sec * 1000)));
+  R.append(number(c, 'count', '每点发数', 1, 50, 1, apply('count')), number(c, 'interval', '间隔（毫秒）', 0, 10000, 1, apply('interval')), number(c, 'fan', '扇形张角', 0, 170, 1, apply('fan')), number(c, 'tilt', '左右倾斜', -85, 85, 1, apply('tilt')), number(c, 'pan', '前后倾斜', -85, 85, 1, apply('pan')));
+  const d = el('input', { type: 'checkbox', checked: c.detail, onchange: () => { cs.forEach(q => q.detail = d.checked); commit(); } });
+  R.append(row('点缀', d), el('p', { cls: 'dim', textContent: '点缀在服务器变慢时会先被减少，低画质玩家看不到。重要的烟花不要勾选。' }), el('h2', { textContent: '发射点（按列表顺序燃放）' }));
+  for (const p of doc.points) { const i = el('input', { type: 'checkbox', checked: c.points.includes(p.id), onchange: () => { cs.forEach(q => { const set = new Set(q.points); i.checked ? set.add(p.id) : set.delete(p.id); q.points = doc.points.map(z => z.id).filter(z => set.has(z)); }); commit(); } }); R.append(row(p.name, i)); }
+  R.append(el('div', { cls: 'btns' }, el('button', { textContent: '反转顺序', onclick: () => { cs.forEach(q => q.points.reverse()); commit(); } }), el('button', { textContent: '复制', onclick: duplicate }), el('button', { textContent: '删除', onclick: remove })));
+}
+function remove() {
+  const gone = new Set(sel.ids);
+  if (sel.type === 'cue') doc.cues = doc.cues.filter(c => !gone.has(c.id));
+  if (sel.type === 'shell') { const used = doc.cues.filter(c => gone.has(c.shell)).length; if (used && !confirm(`时间线上有 ${used} 个条目用到它，会一起删除。继续吗？`)) return; doc.shells = doc.shells.filter(s => !gone.has(s.id)); doc.cues = doc.cues.filter(c => !gone.has(c.shell)); }
+  if (sel.type === 'point') { doc.points = doc.points.filter(p => !gone.has(p.id)); doc.cues.forEach(c => c.points = c.points.filter(p => !gone.has(p))); doc.cues = doc.cues.filter(c => c.points.length); }
+  sel = { type: null, ids: [] }; commit();
+}
+function paste(items, at) { if (!items.length) return; const t0 = Math.min(...items.map(c => c.t)); const add = items.filter(c => byId(doc.shells, c.shell)).map(c => ({ ...clone(c), id: uid('c'), t: at + c.t - t0, points: c.points.filter(p => byId(doc.points, p)) })); doc.cues.push(...add); sel = { type: 'cue', ids: add.map(c => c.id) }; commit(); }
+const picked = () => sel.type === 'cue' ? doc.cues.filter(c => sel.ids.includes(c.id)) : [];
+function duplicate() { const p = picked(); if (p.length) paste(p, Math.min(...p.map(c => c.t)) + 500); }
+
+// ───────── 服务器 ─────────
+let token = null;
+{ const m = location.hash.match(/token=([0-9a-f]+)/); try { if (m) { sessionStorage.setItem('jfw-token', m[1]); history.replaceState(null, '', location.pathname); } token = sessionStorage.getItem('jfw-token'); } catch { token = m?.[1]; } }
+let state = null;
+async function api(method, path, body) {
+  let r;
+  try { r = await fetch('/api/' + path, { method, headers: { 'X-Token': token }, body: body && JSON.stringify(body) }); } catch { throw Object.assign(new Error('连不上服务器，请检查 SSH 隧道。草稿已存在浏览器里'), { offline: true }); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error || 'HTTP ' + r.status), { status: r.status });
+  return j;
+}
+const run = f => async () => { try { await f(); } catch (e) { toast(e.message, true); } };
+async function poll() {
+  if (!token || location.protocol === 'file:') return;
+  try {
+    state = await api('GET', 'state'); online = true;
+    if (limits.maxRockets !== state.maxRockets || limits.maxPerTick !== state.maxPerTick) { limits = state; computeLoad(); dirtyTime = true; }
+    const r = state.runs[0];
+    $('status').textContent = `已连接 · ${state.online} 人在线 · 每 tick ${state.mspt} 毫秒` + (r ? ` · 正在燃放 ${r.show} ${Math.floor(r.position / 1000)} 秒` : ''); $('status').className = 'ok';
+    const v = $('viewer'), old = v.value; v.replaceChildren(...state.admins.map(n => el('option', { value: n, textContent: '试放给 ' + n })), el('option', { value: '', textContent: state.admins.length ? '试放给所有人' : '管理员都不在线' })); if ([...v.options].some(o => o.value === old) && old) v.value = old;
+  } catch (e) { online = false; $('status').textContent = e.status === 401 ? e.message : '已断开，可继续离线编辑'; $('status').className = 'bad'; }
+  drawHeader();
+}
+function drawHeader() {
+  const s = $('showSel'), ids = (state?.shows || []).map(x => x.id); if (!ids.includes(showId)) ids.push(showId);
+  if (document.activeElement !== s) { s.replaceChildren(...ids.map(i => { const q = state?.shows.find(x => x.id === i); return el('option', { value: i, textContent: i + (q ? (q.placed ? '' : '（未选点）') : '（未保存）') }); })); s.value = showId; }
+  $('undo').disabled = !undoStack.length; $('redo').disabled = !redoStack.length;
+  $('dirty').textContent = lastJson === savedJson ? '已保存' : '有未保存的改动';
+  for (const i of ['save', 'testAll', 'testHere', 'stop', 'sched']) $(i).disabled = !online;
+}
+function adopt(id, d, r, saved) { showId = id; doc = d; rev = r; lastJson = JSON.stringify(doc); savedJson = saved; undoStack = []; redoStack = []; sel = { type: null, ids: [] }; now = 0; scroll = 0; store.set('jfw-last', id); rebuild(); fit(); pps = clamp((time.clientWidth - 40) / duration * 1000, 2, 600); refresh(); }
+/** 服务器文件可能是手写的，补齐编辑器需要的字段。 */
+function normalize(d) {
+  if (!d || !Array.isArray(d.shells) || !Array.isArray(d.points) || !Array.isArray(d.cues)) throw new Error('这不是有效的演出文件');
+  d.name ??= '未命名';
+  d.shells.forEach(s => { s.name ??= s.id; s.bursts ??= []; s.flight ??= 1.5; s.height ??= 30; s.bursts.forEach(q => { q.fades ??= []; }); if (s.kind === 'giant') { s.radius ??= 6; s.count ??= 12; s.form ??= 'sphere'; } if (s.kind === 'pattern') { s.text ??= ''; s.color1 ??= '#ffffff'; s.color2 ??= '#ffffff'; s.size ??= 12; s.hold ??= 3; s.dots ??= []; } });
+  d.points.forEach(p => { p.name ??= p.id; for (const k of 'xyz') p[k] ??= 0; });
+  d.cues.forEach(c => { c.id ??= uid('c'); for (const [k, v] of Object.entries({ t: 0, tilt: 0, pan: 0, count: 1, interval: 0, fan: 0, detail: false, track: 0, points: [] })) c[k] ??= v; c.track = clamp(c.track, 0, TRACKS - 1); });
+  return d;
+}
+async function open(id) {
+  const r = await api('GET', 'shows/' + id), d = normalize(r.show), j = JSON.stringify(d);
+  const draft = JSON.parse(store.get('jfw-draft-' + id) || 'null');
+  if (draft && JSON.stringify(draft.doc) !== j && confirm(`浏览器里有 ${id} 的未保存草稿。\n确定：继续用草稿　取消：用服务器上的版本`)) adopt(id, draft.doc, draft.rev, j);
+  else adopt(id, d, r.rev, j);
+}
+async function save() {
+  try {
+    const r = await api('PUT', 'shows/' + showId, { rev, show: doc }); rev = r.rev;
+  } catch (e) {
+    if (e.status !== 409) throw e;
+    if (!confirm('服务器上的版本已被别人改过。\n确定：用我的版本覆盖　取消：先不保存（可以导出备份）')) return false;
+    rev = (await api('GET', 'shows/' + showId).catch(() => ({ rev: null }))).rev; rev = (await api('PUT', 'shows/' + showId, { rev, show: doc })).rev;
+  }
+  savedJson = lastJson; store.set('jfw-draft-' + showId, JSON.stringify({ rev, doc })); toast('已保存'); await poll(); return true;
+}
+async function test(from) {
+  if (lastJson !== savedJson && !await save()) return;
+  const viewer = $('viewer').value || null;
+  if (!viewer && !confirm('会让所有在线玩家看到，继续吗？')) return;
+  await api('POST', 'play', { show: showId, from: Math.round(from), viewer }); toast('已开始试放'); poll();
+}
+function schedDialog() {
+  const D = $('dlg'), t = el('input', { value: '2027-01-01 00:00:00' }), a = el('select', {}, el('option', { value: '1', textContent: '第一发爆炸对准这个时间' }), el('option', { value: '', textContent: '第一发升空对准这个时间' }));
+  const names = { waiting: '等待', started: '已燃放', missed: '已错过', failed: '失败' };
+  D.replaceChildren(el('h2', { textContent: '定时燃放 ' + showId }), row('北京时间', t), row('对准方式', a),
+    el('div', { cls: 'btns' }, el('button', { cls: 'main', textContent: '添加定时', onclick: run(async () => { if (lastJson !== savedJson && !await save()) return; await api('POST', 'schedule', { show: showId, time: t.value.trim(), alignBurst: !!a.value }); toast('已添加定时'); await poll(); schedDialog(); }) }),
+      el('button', { textContent: '现在就放给所有人', onclick: run(async () => { if (lastJson !== savedJson && !await save()) return; if (!confirm('立即放给所有在线玩家？')) return; await api('POST', 'play', { show: showId }); toast('已开始燃放'); D.close(); }) }), el('button', { textContent: '关闭', onclick: () => D.close() })),
+    el('h2', { textContent: '已有定时' }), ...(state?.schedules || []).map(s => el('div', { cls: 'item' }, el('span', { textContent: `${s.time} ${s.show}（${names[s.state] || s.state}）` }), el('button', { textContent: '取消', onclick: run(async () => { await api('DELETE', 'schedule/' + s.id); await poll(); schedDialog(); }) }))));
+  if (!D.open) D.showModal();
+}
+
+// ───────── 按钮与快捷键 ─────────
+const askId = () => { const id = prompt('演出 ID（小写字母、数字、- 和 _）', 'my-show'); if (id === null) return null; if (!/^[a-z0-9_-]{1,32}$/.test(id)) { toast('ID 只能用小写字母、数字、- 和 _', true); return null; } if (state?.shows.some(s => s.id === id)) { toast('这个 ID 已经存在', true); return null; } return id; };
+$('new').onclick = () => { const id = askId(); if (id) adopt(id, newDoc(id), null, null); };
+$('save').onclick = run(save);
+$('showSel').onchange = run(async () => { const id = $('showSel').value; $('showSel').blur(); if (id !== showId) await open(id); });
+$('export').onclick = () => { const u = URL.createObjectURL(new Blob([JSON.stringify(doc)], { type: 'application/json' })); el('a', { href: u, download: showId + '.json' }).click(); setTimeout(() => URL.revokeObjectURL(u), 1000); };
+$('import').onclick = () => $('file').click();
+$('file').onchange = run(async () => { const f = $('file').files[0]; $('file').value = ''; if (!f) return; let d; try { d = normalize(JSON.parse(await f.text())); } catch (e) { throw new Error('导入失败：' + e.message); } const id = askId(); if (id) adopt(id, d, null, null); });
+$('undo').onclick = () => travel(undoStack, redoStack); $('redo').onclick = () => travel(redoStack, undoStack);
+$('testAll').onclick = run(() => test(0)); $('testHere').onclick = run(() => test(now));
+$('stop').onclick = run(async () => { const r = await api('POST', 'stop', {}); toast(`已停止 ${r.stopped} 场`); poll(); });
+$('sched').onclick = schedDialog;
+$('front').onclick = () => { topView = false; $('front').className = 'on'; $('top').className = ''; fit(); }; $('top').onclick = () => { topView = true; $('top').className = 'on'; $('front').className = ''; fit(); }; $('fit').onclick = fit;
+$('play').onclick = toggle; $('home').onclick = () => { scroll = 0; seek(0); }; $('zoomIn').onclick = () => zoom(1.4); $('zoomOut').onclick = () => zoom(1 / 1.4);
+addEventListener('keydown', e => {
+  if (e.target.matches('input, select, textarea') || $('dlg').open) return;
+  const k = e.key.toLowerCase(), c = e.ctrlKey || e.metaKey;
+  if (k === ' ') { e.preventDefault(); document.activeElement.blur(); toggle(); }
+  else if (k === 'delete' || k === 'backspace') { e.preventDefault(); remove(); }
+  else if (c && k === 'z') { e.preventDefault(); e.shiftKey ? travel(redoStack, undoStack) : travel(undoStack, redoStack); }
+  else if (c && k === 'y') { e.preventDefault(); travel(redoStack, undoStack); }
+  else if (c && k === 'c') clipboard = clone(picked());
+  else if (c && k === 'v') paste(clipboard, snap(now));
+  else if (c && k === 'd') { e.preventDefault(); duplicate(); }
+  else if (c && k === 's') { e.preventDefault(); if (online) $('save').click(); }
+  else if (c && k === 'a') { e.preventDefault(); sel = { type: 'cue', ids: doc.cues.map(q => q.id) }; refresh(); }
+});
+new ResizeObserver(() => { dirtyView = dirtyTime = true; }).observe(document.body);
+
+(async () => {
+  const last = store.get('jfw-last');
+  refresh(); requestAnimationFrame(frame); await poll();
+  const id = state?.shows.find(s => s.id === last)?.id || state?.shows[0]?.id;
+  if (id) await run(() => open(id))();
+  else if (last) { const d = JSON.parse(store.get('jfw-draft-' + last) || 'null'); if (d) adopt(last, d.doc, d.rev, null); }
+  setInterval(poll, 2000);
+})();
+</script>
+</body>
+</html>

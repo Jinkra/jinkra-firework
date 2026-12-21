@@ -1,0 +1,14 @@
+name: JinkraFireworks
+version: 1.0.0
+main: cn.slatt.fireworks.loader.FireworksPlugin
+api-version: '1.21'
+author: Jinkra
+description: 可热重载的烟花秀插件，带网页编辑器
+commands:
+  jfw:
+    description: 烟花秀
+    usage: /jfw help
+permissions:
+  jinkrafireworks.admin:
+    description: 编排、燃放、定时、重载
+    default: op

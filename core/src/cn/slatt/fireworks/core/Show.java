@@ -1,0 +1,147 @@
+package cn.slatt.fireworks.core;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * 一场演出，坐标全部是相对坐标：x 向右（观众视角），y 向上，z 远离观众。
+ * 解析时完成全部校验，之后的代码可以放心使用。
+ */
+record Show(String id, String name, Map<String, Shell> shells, Map<String, Vec> points, List<Cue> cues) {
+    static final int MAX_CUES = 2000, MAX_SHOTS = 6000, MAX_DOTS = 300, MAX_GIANT = 20;
+    static final long MAX_MS = 60 * 60 * 1000L;
+    private static final Pattern ID = Pattern.compile("[a-z0-9_-]{1,32}");
+    private static final Pattern RESERVED = Pattern.compile("con|prn|aux|nul|com\\d|lpt\\d");
+    private static final Set<String> SHAPES = Set.of("BALL", "BALL_LARGE", "STAR", "CREEPER", "BURST");
+
+    enum Kind { ROCKET, GIANT, PATTERN }
+
+    record Burst(String shape, List<Integer> colors, List<Integer> fades, boolean flicker, boolean trail) {}
+
+    /** flight 是升空秒数，height 是升空距离。radius/count/ring 用于巨型，size/hold/dots 用于图案。 */
+    record Shell(Kind kind, List<Burst> bursts, double flight, double height,
+                 double radius, int count, boolean ring, double size, double hold, List<Dot> dots) {}
+
+    /** 图案上的一点，坐标以图案高度为 1。 */
+    record Dot(double x, double y, int color) {}
+
+    record Cue(long ms, String shell, List<String> points, double tilt, double pan,
+               int count, long interval, double fan, boolean detail) {}
+
+    static boolean validId(String id) {
+        return ID.matcher(id).matches() && !RESERVED.matcher(id).matches();
+    }
+
+    static Show parse(String id, String json) {
+        if (!validId(id)) throw new IllegalArgumentException("演出 ID 只能用小写字母、数字、- 和 _，最长 32 位");
+        try {
+            return read(id, JsonParser.parseString(json).getAsJsonObject());
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("演出文件格式不对：" + e.getMessage(), e);
+        }
+    }
+
+    private static Show read(String id, JsonObject o) {
+        Map<String, Shell> shells = new HashMap<>();
+        for (JsonElement e : array(o, "shells")) {
+            JsonObject s = e.getAsJsonObject();
+            shells.put(s.get("id").getAsString(), shell(s));
+        }
+        Map<String, Vec> points = new HashMap<>();
+        for (JsonElement e : array(o, "points")) {
+            JsonObject p = e.getAsJsonObject();
+            points.put(p.get("id").getAsString(),
+                new Vec(num(p, "x", 0, -200, 200), num(p, "y", 0, -64, 200), num(p, "z", 0, -200, 200)));
+        }
+        List<Cue> cues = new ArrayList<>();
+        int shots = 0;
+        for (JsonElement e : array(o, "cues")) {
+            JsonObject c = e.getAsJsonObject();
+            String shell = c.get("shell").getAsString();
+            if (!shells.containsKey(shell)) throw new IllegalArgumentException("燃放条目引用了不存在的烟花弹：" + shell);
+            List<String> at = new ArrayList<>();
+            for (JsonElement p : array(c, "points")) {
+                if (!points.containsKey(p.getAsString())) {
+                    throw new IllegalArgumentException("燃放条目引用了不存在的发射点：" + p.getAsString());
+                }
+                at.add(p.getAsString());
+            }
+            Cue cue = new Cue((long) num(c, "t", 0, 0, MAX_MS), shell, at,
+                num(c, "tilt", 0, -85, 85), num(c, "pan", 0, -85, 85),
+                (int) num(c, "count", 1, 1, 50), (long) num(c, "interval", 0, 0, 10000),
+                num(c, "fan", 0, 0, 170), flag(c, "detail"));
+            shots += cue.count * at.size();
+            cues.add(cue);
+        }
+        if (cues.size() > MAX_CUES || shots > MAX_SHOTS) {
+            throw new IllegalArgumentException("演出太大：最多 " + MAX_CUES + " 个条目、" + MAX_SHOTS + " 发");
+        }
+        String name = o.has("name") ? o.get("name").getAsString() : id;
+        return new Show(id, name, shells, points, cues);
+    }
+
+    private static Shell shell(JsonObject s) {
+        Kind kind = Kind.valueOf(s.get("kind").getAsString().toUpperCase(java.util.Locale.ROOT));
+        List<Burst> bursts = new ArrayList<>();
+        for (JsonElement e : array(s, "bursts")) {
+            JsonObject b = e.getAsJsonObject();
+            String shape = b.get("shape").getAsString();
+            if (!SHAPES.contains(shape)) throw new IllegalArgumentException("未知的爆炸形状：" + shape);
+            List<Integer> colors = colors(b, "colors");
+            if (colors.isEmpty()) throw new IllegalArgumentException("每层爆炸至少要有一种颜色");
+            bursts.add(new Burst(shape, colors, colors(b, "fades"), flag(b, "flicker"), flag(b, "trail")));
+        }
+        if (bursts.size() > 8) throw new IllegalArgumentException("一发最多 8 层爆炸");
+        if (kind != Kind.PATTERN && bursts.isEmpty()) throw new IllegalArgumentException("烟花弹至少要有一层爆炸");
+        List<Dot> dots = new ArrayList<>();
+        for (JsonElement e : array(s, "dots")) {
+            JsonArray d = e.getAsJsonArray();
+            double x = d.get(0).getAsDouble(), y = d.get(1).getAsDouble();
+            if (!(Math.abs(x) <= 20 && Math.abs(y) <= 2)) throw new IllegalArgumentException("图案点超出范围");
+            dots.add(new Dot(x, y, color(d.get(2).getAsString())));
+        }
+        if (dots.size() > MAX_DOTS) throw new IllegalArgumentException("图案最多 " + MAX_DOTS + " 个点");
+        return new Shell(kind, bursts, num(s, "flight", 1.5, 0.1, 6), num(s, "height", 30, 0, 150),
+            num(s, "radius", 6, 0, 40), (int) num(s, "count", 12, 1, MAX_GIANT),
+            s.has("form") && s.get("form").getAsString().equals("ring"),
+            num(s, "size", 12, 1, 60), num(s, "hold", 3, 0.5, 15), dots);
+    }
+
+    private static JsonArray array(JsonObject o, String key) {
+        return o.has(key) ? o.getAsJsonArray(key) : new JsonArray();
+    }
+
+    private static boolean flag(JsonObject o, String key) {
+        return o.has(key) && o.get(key).getAsBoolean();
+    }
+
+    private static double num(JsonObject o, String key, double def, double min, double max) {
+        double v = o.has(key) ? o.get(key).getAsDouble() : def;
+        if (!(v >= min && v <= max)) {
+            throw new IllegalArgumentException(key + " 应在 " + min + " 到 " + max + " 之间，实际是 " + v);
+        }
+        return v;
+    }
+
+    private static List<Integer> colors(JsonObject o, String key) {
+        List<Integer> list = new ArrayList<>();
+        for (JsonElement e : array(o, key)) list.add(color(e.getAsString()));
+        if (list.size() > 16) throw new IllegalArgumentException("一层最多 16 种颜色");
+        return list;
+    }
+
+    private static int color(String s) {
+        if (!s.matches("#[0-9a-fA-F]{6}")) throw new IllegalArgumentException("颜色格式应为 #RRGGBB：" + s);
+        return Integer.parseInt(s.substring(1), 16);
+    }
+}

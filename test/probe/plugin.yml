@@ -1,0 +1,7 @@
+name: Probe
+version: 1
+main: Probe
+api-version: "1.21"
+depend: [JinkraFireworks]
+commands:
+  probe: {}
