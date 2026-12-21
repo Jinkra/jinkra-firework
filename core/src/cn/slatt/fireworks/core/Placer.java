@@ -20,6 +20,7 @@ import org.bukkit.World;
 import org.bukkit.entity.BlockDisplay;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.TextDisplay;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
@@ -42,6 +43,8 @@ final class Placer {
         final String id;
         final Plan plan;
         final List<BlockDisplay> parts = new ArrayList<>();
+        /** 标出观众在哪一侧，始终面向操作者。 */
+        TextDisplay label;
         double yaw;
         Location at;
         /** 大于 0 时只是查看已保存的位置，到这个 tick 消失。 */
@@ -56,6 +59,8 @@ final class Placer {
 
         void close() {
             parts.forEach(BlockDisplay::remove);
+            if (label != null) label.remove();
+            label = null;
         }
     }
 
@@ -85,6 +90,15 @@ final class Placer {
         Session s = open(p, id);
         s.yaw = Math.round(p.getYaw() / 15) * 15;
         p.sendRichMessage("<aqua>选点 " + id + "</aqua>：左键确认，右键旋转 15°（潜行右键反向），潜行左键取消。箭头所指是<yellow>远离观众</yellow>的方向");
+    }
+
+    /** 只改朝向，位置不变。返回新的朝向。 */
+    double face(String id, double yaw) throws IOException {
+        Placement at = store.placement(id);
+        if (at == null) throw new IllegalArgumentException("还没有选点，请先执行 /jfw place " + id);
+        double fixed = (yaw % 360 + 360) % 360;
+        store.place(id, new Placement(at.world(), at.x(), at.y(), at.z(), fixed));
+        return fixed;
     }
 
     void preview(Player p, String id) {
@@ -138,7 +152,14 @@ final class Placer {
 
     private void click(PlayerInteractEvent e) {
         Session s = sessions.get(e.getPlayer().getUniqueId());
-        if (s == null || s.expires > 0 || e.getAction() == Action.PHYSICAL) return;
+        if (s == null || e.getAction() == Action.PHYSICAL) return;
+        if (s.expires > 0) {
+            if (e.getAction().isRightClick() && s.lastClick != tick) {
+                s.lastClick = tick;
+                e.getPlayer().sendRichMessage("<yellow>这个位置已经保存，右键不会再旋转。要改方向：站在观众的位置看向烟花，输入 /jfw face " + s.id);
+            }
+            return;
+        }
         e.setCancelled(true);
         // 对着方块右键会触发两只手各一次，同一 tick 只算一次
         if (s.lastClick == tick) return;
@@ -163,7 +184,7 @@ final class Placer {
             return;
         }
         s.expires = tick + 20 * 10;
-        p.sendRichMessage("<green>已保存 " + s.id + " 的位置。<white>/jfw test " + s.id + " 可以只给自己试放");
+        p.sendRichMessage("<green>已保存 " + s.id + " 的位置，朝向 " + Math.round((s.yaw % 360 + 360) % 360) + "°。<white>/jfw test " + s.id + " 可以只给自己试放");
         if (outside(s)) p.sendRichMessage("<red>注意：范围超出了世界高度，超出部分可能看不到");
         int blocked = blocked(s);
         if (blocked > 0) p.sendRichMessage("<red>注意：有 " + blocked + " 条升空路线被方块挡住，火箭会停在方块下面爆炸");
@@ -214,6 +235,24 @@ final class Placer {
             }
         } else {
             for (BlockDisplay d : s.parts) d.teleport(at);
+        }
+        Vec front = new Vec(0, 4, s.plan.min().z() - 3).rotate(s.yaw);
+        Location side = s.at.clone().add(front.x(), front.y(), front.z());
+        if (s.label == null) {
+            s.label = side.getWorld().spawn(side, TextDisplay.class, d -> {
+                d.setPersistent(false);
+                d.setVisibleByDefault(false);
+                d.text(net.kyori.adventure.text.Component.text("观众在这一侧（文字正面）"));
+                d.setBillboard(Display.Billboard.CENTER);
+                d.setSeeThrough(true);
+                d.setBrightness(new Display.Brightness(15, 15));
+                d.setViewRange(8);
+                d.setTeleportDuration(2);
+                d.setTransformation(new Transformation(new Vector3f(), new Quaternionf(), new Vector3f(8, 8, 8), new Quaternionf()));
+                p.showEntity(scope.plugin(), d);
+            });
+        } else {
+            s.label.teleport(side);
         }
         boolean red = outside(s);
         if (s.red == null || s.red != red) {

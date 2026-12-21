@@ -22,7 +22,7 @@ import org.bukkit.entity.Player;
 /** 核心入口：组装各部分并处理命令。 */
 public final class Core implements CoreModule {
     static final String ADMIN = "jinkrafireworks.admin";
-    static final String VERSION = "1.1.0";
+    static final String VERSION = "1.2.1";
     private static final Map<String, String> TIERS = Map.of("高", "high", "中", "mid", "低", "low", "关", "off");
     private Scope scope;
     private Store store;
@@ -163,6 +163,17 @@ public final class Core implements CoreModule {
                 sender.sendRichMessage("<green><click:copy_to_clipboard:'" + url + "'>[点击复制编辑器链接]</click></green> <gray>先建立 SSH 隧道再打开。链接含令牌，不要发给别人");
             }
             case "place" -> placer.place(player(sender), arg(args, 1, "演出 ID"));
+            case "face" -> {
+                String id = arg(args, 1, "演出 ID");
+                double yaw;
+                if (args.length > 2) {
+                    if (!args[2].matches("-?\\d{1,3}")) throw new IllegalArgumentException("角度应为整数，例如 180");
+                    yaw = Integer.parseInt(args[2]);
+                } else {
+                    yaw = player(sender).getYaw();
+                }
+                sender.sendRichMessage("<green>" + id + " 的朝向已改为 " + Math.round(placer.face(id, yaw)) + "°，下次燃放生效。<white>/jfw test " + id);
+            }
             case "preview" -> placer.preview(player(sender), arg(args, 1, "演出 ID"));
             case "test" -> launch(sender, arg(args, 1, "演出 ID"), seconds(args), player(sender).getUniqueId());
             case "play" -> launch(sender, arg(args, 1, "演出 ID"), seconds(args), null);
@@ -196,6 +207,7 @@ public final class Core implements CoreModule {
                 /jfw web <gray>编辑器链接（编排烟花、烟花字、LOGO）</gray>
                 /jfw list <gray>演出列表</gray>
                 /jfw place ID <gray>选点和朝向</gray>
+                /jfw face ID [角度] <gray>站在观众位置看向烟花输入，让文字正对你</gray>
                 /jfw preview ID <gray>查看已选的范围</gray>
                 <yellow>燃放</yellow>
                 /jfw test ID [从第几秒] <gray>只给自己看</gray>
@@ -260,13 +272,13 @@ public final class Core implements CoreModule {
         Stream<String> options = Stream.empty();
         boolean admin = sender.hasPermission(ADMIN);
         if (args.length == 1) {
-            options = admin ? Stream.of("web", "list", "place", "preview", "test", "play", "countdown", "stop", "schedule", "unschedule",
+            options = admin ? Stream.of("web", "list", "place", "face", "preview", "test", "play", "countdown", "stop", "schedule", "unschedule",
                 "status", "quality", "info", "reload", "help") : Stream.of("quality", "info");
         } else if (args[0].equals("quality") && args.length == 2) {
             options = Stream.of("高", "中", "低", "关");
         } else if (admin && args.length == 2) {
             options = switch (args[0]) {
-                case "place", "preview", "test", "play", "countdown", "stop" -> store.shows().keySet().stream();
+                case "place", "face", "preview", "test", "play", "countdown", "stop" -> store.shows().keySet().stream();
                 case "schedule" -> Stream.concat(Stream.of("list"), store.shows().keySet().stream());
                 case "unschedule" -> new ArrayList<>(timetable.items()).stream().map(i -> "" + i.id);
                 default -> options;

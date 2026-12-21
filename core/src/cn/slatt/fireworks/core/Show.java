@@ -28,9 +28,10 @@ record Show(String id, String name, Map<String, Shell> shells, Map<String, Vec> 
 
     /** flight 是升空秒数，height 是升空距离。radius/count/ring 用于巨型，size/hold/dots 用于图案。
      * glyph 为 true 时图案的每个点是一发小烟花，在 write 秒内依次炸开。
+     * tail 是升空火箭的彩色尾迹颜色，null 表示没有。
      */
     record Shell(Kind kind, List<Burst> bursts, double flight, double height,
-                 double radius, int count, boolean ring, double size, double hold, List<Dot> dots, boolean glyph, double write) {}
+                 double radius, int count, boolean ring, double size, double hold, List<Dot> dots, boolean glyph, double write, Integer tail) {}
 
     /** 图案上的一点，坐标以图案高度为 1。 */
     record Dot(double x, double y, int color) {}
@@ -118,7 +119,8 @@ record Show(String id, String name, Map<String, Shell> shells, Map<String, Vec> 
         return new Shell(kind, bursts, num(s, "flight", 1.5, 0.1, 6), num(s, "height", 30, 0, 150),
             num(s, "radius", 6, 0, 40), (int) num(s, "count", 12, 1, MAX_GIANT),
             s.has("form") && s.get("form").getAsString().equals("ring"),
-            num(s, "size", 12, 1, 60), num(s, "hold", 3, 0.5, 15), dots, glyph, num(s, "write", 1, 0.3, 10));
+            num(s, "size", 12, 1, 60), num(s, "hold", 3, 0.5, 15), dots, glyph, num(s, "write", 1, 0.3, 10),
+            s.has("tail") && !s.get("tail").isJsonNull() ? color(s.get("tail").getAsString()) : null);
     }
 
     private static JsonArray array(JsonObject o, String key) {

@@ -19,7 +19,7 @@ record Config(int port, int maxRockets, int maxPerTick, int patternDotsPerTick, 
         max-rockets: 150
         # 每 tick 最多生成的火箭（巨型烟花的一次爆炸最多占 20）
         max-per-tick: 24
-        # 每 tick 给每名玩家发送的图案点上限
+        # 每 tick 给每名玩家发送的粒子上限（文字、LOGO 和彩色尾迹）
         pattern-dots-per-tick: 200
         # 超过这个距离（格）的玩家不发送图案
         view-distance: 128

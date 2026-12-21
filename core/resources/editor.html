@@ -248,6 +248,8 @@ function computeLoad() {
     const many = x.s.kind === 'giant' ? x.s.count : 1;
     spawn(x.launch, 1); if (many > 1) spawn(x.burst - 100, many);
     for (let i = Math.floor(x.launch / 100); i * 100 < x.burst && i < n; i++) rockets[i] += i * 100 >= x.burst - 100 ? many : 1;
+    // 彩色尾迹每 tick 两点，约停留 2 秒
+    if (x.s.tail) for (let i = Math.floor(x.launch / 100); i * 100 < x.burst + 2000 && i < n; i++) sparks[i] += Math.min(i * 100 - x.launch, x.burst - x.launch) / 25;
     if (isGlyph(x.s)) x.s.dots.forEach((_, q) => {
       const at = x.burst + glyphAt(x.s, q); spawn(at - 100, 1); rockets[Math.min(n - 1, Math.floor((at - 100) / 100))]++;
       for (let i = Math.ceil(at / 100), k; i < n && (k = (i * 100 - at) / 50) <= 54; i++) sparks[i] += SPARKS.BALL;
@@ -328,6 +330,7 @@ function drawView() {
     if (now < x.launch || now > x.burst + 15000) continue;
     if (now < x.burst) {
       const t = (now - x.launch) / (x.burst - x.launch), at = u => project([0, 1, 2].map(i => x.from[i] + (x.apex[i] - x.from[i]) * u), w, h), a = at(Math.max(0, t - .12)), z = at(t);
+      if (x.s.tail) { const y = at(Math.max(0, t - 1 / x.s.flight)); g.globalAlpha = .55; g.strokeStyle = x.s.tail; g.lineWidth = clamp(cam.k * .5, 2, 6); g.beginPath(); g.moveTo(...y); g.lineTo(...z); g.stroke(); g.globalAlpha = 1; }
       g.strokeStyle = '#ffd9a0'; g.lineWidth = 2; g.beginPath(); g.moveTo(...a); g.lineTo(...z); g.stroke();
     } else if (isGlyph(x.s)) {
       x.s.dots.forEach((d, i) => { const k = (now - x.burst - glyphAt(x.s, i)) / 50; if (k < 0 || k > 54) return; DOT_BURST[0].colors[0] = d[2]; drawBurst(g, w, h, [x.apex[0] + d[0] * x.s.size, x.apex[1] + d[1] * x.s.size, x.apex[2]], DOT_BURST, k, x.seed + i); });
@@ -536,7 +539,7 @@ function shellProps(R, s) {
   R.append(el('h2', { textContent: '烟花弹' }), text(s, 'name', '名称'), choose(s, 'kind', '类型', KINDS, () => {
     if (s.kind === 'pattern') { Object.assign(s, { style: 'particle', write: 1, size: 14, hold: 3, text: '2027', color1: '#fff3b0', color2: '#ff9f1c', ...s }); again(); }
     else { delete s.dots; if (!s.bursts.length) s.bursts = [b('BALL', ['#ffffff'])]; if (s.kind === 'giant') Object.assign(s, { radius: 9, count: 14, form: 'sphere', ...s }); }
-  }), number(s, 'flight', '升空秒数', .1, 6, .05), number(s, 'height', '升空高度', 0, 150));
+  }), number(s, 'flight', '升空秒数', .1, 6, .05), number(s, 'height', '升空高度', 0, 150), tailRow(s));
   if (s.kind === 'giant') R.append(choose(s, 'form', '排列', { sphere: '球形', ring: '环形' }), number(s, 'radius', '半径', 0, 40, .5), number(s, 'count', '发数', 1, 20));
   if (s.kind === 'pattern') {
     const glyph = isGlyph(s), pick = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true, onchange: run(async () => { if (!pick.files[0]) return; try { s.src = await imageDots(pick.files[0]); } catch (e) { throw new Error(e.name === 'InvalidStateError' ? '无法读取这张图片，请用 PNG、JPG 或 WebP' : e.message); } again(); commit(); }) });
@@ -550,6 +553,9 @@ function shellProps(R, s) {
     if (s.bursts.length < 8) R.append(el('button', { textContent: '＋ 加一层爆炸', onclick: () => { s.bursts.push(b('BALL', ['#ffffff'])); commit(); } }));
   }
   R.append(el('div', { cls: 'btns' }, el('button', { cls: 'main', textContent: '放到时间线', onclick: () => addCue(s.id) }), el('button', { textContent: '复制', onclick: () => { const q = { ...clone(s), id: uid('s'), name: s.name + ' 副本' }; doc.shells.push(q); sel.ids = [q.id]; commit(); } }), el('button', { textContent: '删除', onclick: remove })));
+}
+function tailRow(s) {
+  return el('div', { cls: 'row' }, el('span', { textContent: '彩色尾迹' }), s.tail ? el('div', { cls: 'colors' }, el('input', { type: 'color', value: s.tail, onchange: e => { s.tail = e.target.value; commit(); } }), el('button', { textContent: '去掉', onclick: () => { delete s.tail; commit(); } })) : el('button', { textContent: '添加', onclick: () => { s.tail = '#ffd27a'; commit(); } }));
 }
 function colors2(s, again) {
   const mk = k => { const i = el('input', { type: 'color', value: s[k], onchange: () => { s[k] = i.value; again(); commit(); } }); return i; };

@@ -133,9 +133,9 @@ final class Stage {
             for (int i = 0; i <= samples; i++) {
                 Vec p = (samples == 0 ? e.from() : e.from().plus(e.step().times(e.ticks() * (double) i / samples))).rotate(at.yaw());
                 double r = e.type() == Plan.Type.CLUSTER ? e.shell().radius() : 0;
-                for (double dx : new double[] {-r, r}) {
-                    for (double dz : new double[] {-r, r}) {
-                        long cx = (long) Math.floor((at.x() + p.x() + dx) / 16), cz = (long) Math.floor((at.z() + p.z() + dz) / 16);
+                long x1 = (long) Math.floor((at.x() + p.x() + r) / 16), z1 = (long) Math.floor((at.z() + p.z() + r) / 16);
+                for (long cx = (long) Math.floor((at.x() + p.x() - r) / 16); cx <= x1; cx++) {
+                    for (long cz = (long) Math.floor((at.z() + p.z() - r) / 16); cz <= z1; cz++) {
                         set.add(cx & 0xffffffffL | cz << 32);
                     }
                 }
@@ -245,6 +245,7 @@ final class Stage {
         private final long startNanos;
         private final List<Firework> rockets = new ArrayList<>();
         private final List<PatternShow> patterns = new ArrayList<>();
+        private final List<Tail> tails = new ArrayList<>();
         private int next;
         int launched, dropped;
 
@@ -280,6 +281,7 @@ final class Stage {
                 next++;
             }
             int[] left = {config.patternDotsPerTick()};
+            tails.removeIf(t -> !t.tick(audience, left));
             patterns.removeIf(p -> p.tick(now, audience, left));
             return next >= events.size() && patterns.isEmpty() && now >= show.plan.end();
         }
@@ -304,7 +306,7 @@ final class Stage {
         }
 
         private void launch(Location at, Vec step, int ticks, List<FireworkEffect> fx, boolean silent, Event e, Audience audience) {
-            rockets.add(show.world.spawn(at, Firework.class, f -> {
+            Firework rocket = show.world.spawn(at, Firework.class, f -> {
                 f.addScoreboardTag(TAG);
                 f.setPersistent(false);
                 f.setSilent(silent);
@@ -315,7 +317,11 @@ final class Stage {
                 f.setVelocity(new Vector(step.x(), step.y(), step.z()));
                 f.setTicksToDetonate(ticks);
                 audience.restrict(f, e);
-            }));
+            });
+            rockets.add(rocket);
+            if (e.type() == Plan.Type.ROCKET && e.shell().tail() != null) {
+                tails.add(new Tail(rocket, e, step, new Particle.DustOptions(Color.fromRGB(e.shell().tail()), 2.5f)));
+            }
             spawnedThisTick++;
         }
 
@@ -371,6 +377,38 @@ final class Stage {
 
         boolean sees(Player p, Event e) {
             return !e.detail() || !noDetail.contains(p) && !(e.index() % 2 == 0 && halfDetail.contains(p));
+        }
+    }
+
+    /** 升空时的彩色光尾：每 tick 在火箭位置和半步之前各留一点。 */
+    private final class Tail {
+        private final Firework rocket;
+        private final Event event;
+        private final Vec step;
+        private final Particle.DustOptions color;
+
+        Tail(Firework rocket, Event event, Vec step, Particle.DustOptions color) {
+            this.rocket = rocket;
+            this.event = event;
+            this.step = step;
+            this.color = color;
+        }
+
+        /** 返回 false 表示火箭已经爆炸。 */
+        boolean tick(Audience audience, int[] left) {
+            if (!rocket.isValid()) return false;
+            if (left[0] < 2) return true;
+            left[0] -= 2;
+            Location at = rocket.getLocation();
+            for (Player p : audience.all) {
+                if (!audience.sees(p, event) || p.getWorld() != at.getWorld()
+                    || p.getLocation().distanceSquared(at) > config.viewDistance() * config.viewDistance()) continue;
+                for (double k = 0; k < 1; k += 0.5) {
+                    p.spawnParticle(Particle.DUST, at.getX() - step.x() * k, at.getY() - step.y() * k,
+                        at.getZ() - step.z() * k, 1, 0, 0, 0, 0, color, true);
+                }
+            }
+            return true;
         }
     }
 
