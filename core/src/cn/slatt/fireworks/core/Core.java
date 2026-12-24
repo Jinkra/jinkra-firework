@@ -22,11 +22,13 @@ import org.bukkit.entity.Player;
 /** 核心入口：组装各部分并处理命令。 */
 public final class Core implements CoreModule {
     static final String ADMIN = "jinkrafireworks.admin";
-    static final String VERSION = "1.5.0";
+    static final String VERSION = "1.9.0";
     private static final Map<String, String> TIERS = Map.of("高", "high", "中", "mid", "低", "low", "关", "off");
     private Scope scope;
     private Store store;
     private Config config;
+    private Announcer announcer;
+    private Guide guide;
     private Stage stage;
     private Placer placer;
     private Timetable timetable;
@@ -49,10 +51,11 @@ public final class Core implements CoreModule {
             }
         }
         store = new Store(dir, scope.log());
-        Announcer announcer = new Announcer(scope, config);
+        guide = new Guide(scope, store, config);
+        announcer = new Announcer(scope, config, store, guide);
         stage = new Stage(scope, store, config, announcer);
         placer = new Placer(scope, store);
-        timetable = new Timetable(scope, store, stage, announcer, config.countdown());
+        timetable = new Timetable(scope, store, stage, announcer, guide, config.countdown(), config.tips());
         try {
             web = new Web(scope, store, this, config);
         } catch (IOException e) {
@@ -76,8 +79,14 @@ public final class Core implements CoreModule {
         return timetable;
     }
 
+    /** 检测所有人的画面设置并提醒，返回人数。 */
+    int remind() {
+        return announcer.remind(timetable.next(), !stage.busy());
+    }
+
     /** viewer 为 null 时所有人可见。 */
     CompletableFuture<Void> play(String show, long from, UUID viewer) {
+        if (viewer == null) guide.fold();
         return stage.prepare(show).thenAccept(p -> stage.start(p, from, from, viewer));
     }
 
@@ -123,14 +132,23 @@ public final class Core implements CoreModule {
     public void command(CommandSender sender, String[] args) {
         String sub = args.length == 0 ? "help" : args[0].toLowerCase(java.util.Locale.ROOT);
         try {
-            if (sub.equals("quality")) {
+            // 只有 check、quality、info 和帮助对所有人开放
+            if (sub.equals("check")) {
+                Player p = player(sender);
+                if (args.length < 2) announcer.check(p, timetable.next());
+                else if (!args[1].equalsIgnoreCase("off")) throw new IllegalArgumentException("用法：/jfw check 打开面板，/jfw check off 关闭面板");
+                else p.sendRichMessage(guide.close(p) ? "<green>面板已关闭，输入 /jfw check 可以再打开" : "<gray>面板没有打开");
+            } else if (sub.equals("quality")) {
                 quality(sender, args);
             } else if (sub.equals("info")) {
                 sender.sendRichMessage("<gold>Jinkra Firework</gold> v" + VERSION + "\n<gray>作者：</gray>Jinkra");
             } else if (!sender.hasPermission(ADMIN)) {
+                if (!sub.equals("help")) throw new IllegalArgumentException("没有权限，这个指令只有 OP 能用");
                 sender.sendRichMessage("""
                     <gold>Jinkra Firework</gold>
-                    /jfw quality 高|中|低|关 <gray>设置自己看到的烟花画质，电脑卡就调低</gray>
+                    /jfw check <gray>检测画面设置适不适合看烟花</gray>
+                    /jfw check off <gray>关闭检测面板</gray>
+                    /jfw quality 高|中|低|关 <gray>自己看到的烟花画质，默认中；电脑卡就选低，会少放一些烟花</gray>
                     /jfw info <gray>插件信息</gray>""");
             } else {
                 admin(sender, sub, args);
@@ -184,6 +202,7 @@ public final class Core implements CoreModule {
                 timetable.countdown(id, Integer.parseInt(text));
                 sender.sendRichMessage("<green>" + id + " 将在 " + text + " 秒后燃放，/jfw stop 可取消");
             }
+            case "tips" -> sender.sendRichMessage("<green>已检测并提醒 " + remind() + " 名玩家");
             case "stop" -> {
                 int cancelled = args.length > 1 ? 0 : timetable.cancelCountdowns();
                 sender.sendRichMessage("<yellow>已停止 " + stage.stop(args.length > 1 ? args[1] : null) + " 场演出"
@@ -214,6 +233,8 @@ public final class Core implements CoreModule {
                 /jfw test ID [从第几秒] <gray>只给自己看</gray>
                 /jfw play ID [从第几秒] <gray>立即放给所有人</gray>
                 /jfw countdown ID [秒数] <gray>全局播报倒计时后燃放，默认 10 秒</gray>
+                /jfw tips <gray>检测所有人的画面设置，不合格的弹出面板</gray>
+                /jfw check [off] <gray>给自己打开或关闭面板，所有人可用</gray>
                 /jfw stop [ID] <gray>立即停止；不带 ID 时也取消倒计时</gray>
                 <yellow>定时</yellow>
                 /jfw schedule ID 2027-01-01 00:00:00 [launch] <gray>定时，默认首爆对准，launch 为升空对准</gray>
@@ -273,8 +294,10 @@ public final class Core implements CoreModule {
         Stream<String> options = Stream.empty();
         boolean admin = sender.hasPermission(ADMIN);
         if (args.length == 1) {
-            options = admin ? Stream.of("web", "list", "place", "face", "preview", "test", "play", "countdown", "stop", "schedule", "unschedule",
-                "status", "quality", "info", "reload", "help") : Stream.of("quality", "info");
+            options = admin ? Stream.of("web", "list", "place", "face", "preview", "test", "play", "countdown", "tips", "stop", "schedule", "unschedule",
+                "status", "quality", "check", "info", "reload", "help") : Stream.of("check", "quality", "info");
+        } else if (args[0].equals("check") && args.length == 2) {
+            options = Stream.of("off");
         } else if (args[0].equals("quality") && args.length == 2) {
             options = Stream.of("高", "中", "低", "关");
         } else if (admin && args.length == 2) {

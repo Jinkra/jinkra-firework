@@ -253,6 +253,11 @@ final class Web {
                 o.addProperty("stopped", sync(() -> core.timetable().cancelCountdowns() + core.stage().stop(null)));
                 return ok(o);
             }
+            case "POST tips" -> {
+                JsonObject o = new JsonObject();
+                o.addProperty("players", sync(() -> core.remind()));
+                return ok(o);
+            }
             case "POST countdown" -> {
                 String show = field(body(x), "show").getAsString();
                 return ok(sync(() -> core.timetable().countdown(show, 10).json()));

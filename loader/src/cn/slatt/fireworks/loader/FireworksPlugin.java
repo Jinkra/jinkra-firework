@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.logging.Level;
@@ -25,18 +26,25 @@ public final class FireworksPlugin extends JavaPlugin {
     public void onEnable() {
         try {
             Path jar = coreJar();
-            if (!Files.exists(jar)) {
-                Files.createDirectories(jar.getParent());
-                try (InputStream in = getResource("core.jar")) {
-                    if (in == null) throw new IOException("插件 jar 里缺少 core.jar");
-                    Files.copy(in, jar);
-                }
-            }
+            unpack(jar);
             byte[] bytes = Files.readAllBytes(jar);
             current = start(bytes, create(bytes));
         } catch (Throwable t) {
             getLogger().log(Level.SEVERE, "核心启动失败。修好 core.jar 后执行 /jfw reload 即可，不用重启", t);
         }
+    }
+
+    /** 第一次安装，或者换了新版插件 jar 时，放出自带的核心；平时不动，保留单独更换过的 core.jar。 */
+    private void unpack(Path jar) throws IOException {
+        Path mark = jar.resolveSibling("core.version");
+        String version = getPluginMeta().getVersion();
+        if (Files.exists(jar) && Files.exists(mark) && Files.readString(mark).strip().equals(version)) return;
+        Files.createDirectories(jar.getParent());
+        try (InputStream in = getResource("core.jar")) {
+            if (in == null) throw new IOException("插件 jar 里缺少 core.jar");
+            Files.copy(in, jar, StandardCopyOption.REPLACE_EXISTING);
+        }
+        Files.writeString(mark, version);
     }
 
     @Override

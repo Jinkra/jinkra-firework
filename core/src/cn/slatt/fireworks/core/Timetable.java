@@ -59,12 +59,15 @@ final class Timetable {
     private static final long DARK_MS = 10_000;
     private final Stage stage;
     private final Announcer announcer;
-    private final List<Integer> countdown;
+    private final Guide guide;
+    private final List<Integer> countdown, tips;
     private final List<Item> items = new ArrayList<>();
 
-    Timetable(Scope scope, Store store, Stage stage, Announcer announcer, List<Integer> countdown) throws IOException {
+    Timetable(Scope scope, Store store, Stage stage, Announcer announcer, Guide guide, List<Integer> countdown, List<Integer> tips) throws IOException {
         this.announcer = announcer;
+        this.guide = guide;
         this.countdown = countdown;
+        this.tips = tips;
         this.scope = scope;
         this.store = store;
         this.stage = stage;
@@ -114,8 +117,12 @@ final class Timetable {
         long before = i.lastLeft;
         i.lastLeft = left;
         if (before == Long.MIN_VALUE) return;
-        countdown.stream().filter(s -> before > s * 1000L && left <= s * 1000L && left > (s - 1) * 1000L)
-            .min(Integer::compare).ifPresent(announcer::countdown);
+        countdown.stream().filter(s -> crossed(s, before, left)).min(Integer::compare).ifPresent(announcer::countdown);
+        tips.stream().filter(m -> crossed(m * 60L, before, left)).findFirst().ifPresent(m -> announcer.tips(i));
+    }
+
+    private static boolean crossed(long seconds, long before, long left) {
+        return before > seconds * 1000 && left <= seconds * 1000 && left > (seconds - 1) * 1000;
     }
 
     Item add(String show, long at, boolean alignBurst) throws IOException {
@@ -147,6 +154,11 @@ final class Timetable {
         return items;
     }
 
+    /** 最近一场等待中的定时，没有则为 null。 */
+    Item next() {
+        return items.stream().filter(i -> i.state.equals("waiting")).min(java.util.Comparator.comparingLong(i -> i.at)).orElse(null);
+    }
+
     private void save() throws IOException {
         JsonArray a = new JsonArray();
         items.forEach(i -> a.add(i.json()));
@@ -163,6 +175,7 @@ final class Timetable {
                 continue;
             }
             announce(i, i.at - now);
+            if (i.at - now <= Guide.CLEAR_MS) guide.fold();
             if (i.ready != null && i.at - now <= DARK_MS) stage.darken(i.ready.world);
             Plan plan = i.ready != null ? i.ready.plan : entry.plan();
             long zero = i.zero(plan), first = zero + plan.firstLaunch();

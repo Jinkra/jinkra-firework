@@ -1,18 +1,19 @@
-﻿# 编译 JinkraFireworks。-Lobby 是大厅目录（借用其中的 libraries），-Jdk 可省略。
+﻿# 编译 JinkraFireworks，成品在 dist。需要 JDK 21 以上；-Server 是启动过一次的 Paper 或 Leaf 1.21.11 服务端目录，借用其中的 libraries。
 param(
-  [string]$Lobby = "$PSScriptRoot\..\slatt\servers\lobby",
+  [Alias('Lobby')][string]$Server = "$PSScriptRoot\testserver",
   [string]$Jdk
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Jdk) {
-  $Jdk = @(
-    (Get-ChildItem 'C:\Program Files\Eclipse Adoptium' -Directory -ErrorAction SilentlyContinue | Where-Object Name -match '^jdk-25' | Select-Object -First 1 -ExpandProperty FullName),
-    "$PSScriptRoot\..\openjdk-26"
-  ) | Where-Object { $_ -and (Test-Path "$_\bin\javac.exe") } | Select-Object -First 1
+  # 依次找：JAVA_HOME、仓库旁边的 openjdk-* 文件夹、PATH
+  $Jdk = @($env:JAVA_HOME, (Get-ChildItem "$PSScriptRoot\.." -Directory -Filter 'openjdk-*' | Select-Object -First 1 -ExpandProperty FullName),
+    (Get-Command javac.exe -ErrorAction SilentlyContinue | ForEach-Object { Split-Path (Split-Path $_.Source) })) |
+    Where-Object { $_ -and (Test-Path "$_\bin\javac.exe") } | Select-Object -First 1
 }
-if (-not $Jdk) { throw '找不到 JDK 25 或 26，请用 -Jdk 指定' }
-$jars = Get-ChildItem "$Lobby\libraries" -Recurse -Filter *.jar | Where-Object {
-  $_.FullName -match '\\(leaf-api|net\\kyori|gson\\2\.13|guava\\guava|joml|annotations|jspecify)\b' }
+if (-not $Jdk) { throw '找不到 JDK，请用 -Jdk 指定 JDK 21 以上的文件夹' }
+if (-not (Test-Path "$Server\libraries")) { throw "找不到 $Server\libraries，请用 -Server 指定启动过一次的服务端目录" }
+$jars = Get-ChildItem "$Server\libraries" -Recurse -Filter *.jar | Where-Object {
+  $_.FullName -match '\\(leaf-api|paper-api|net\\kyori|gson\\2\.13|guava\\guava|joml|annotations|jspecify)\b' }
 $cp = $jars.FullName -join ';'
 $out = Join-Path $env:TEMP "jinkrafireworks-build-$PID"
 $dist = "$PSScriptRoot\dist"

@@ -5,6 +5,7 @@ import cn.slatt.fireworks.core.Show.Burst;
 import cn.slatt.fireworks.core.Show.Shell;
 import cn.slatt.fireworks.core.Store.Placement;
 import cn.slatt.fireworks.loader.Scope;
+import io.papermc.paper.event.player.AsyncChatEvent;
 import com.destroystokyo.paper.event.server.ServerTickEndEvent;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -12,12 +13,15 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Color;
 import org.bukkit.FireworkEffect;
@@ -32,12 +36,13 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.ProjectileHitEvent;
+import org.bukkit.event.player.PlayerAnimationEvent;
 import org.bukkit.inventory.meta.FireworkMeta;
 import org.bukkit.util.Vector;
 
 /** 播放引擎：按真实时间推进演出，并执行数量上限和降级。除注明外都在主线程调用。 */
 final class Stage {
-    private static final String TAG = "jinkrafireworks";
+    static final String TAG = "jinkrafireworks";
     private static final Color NIGHT = Color.fromRGB(0x05070f);
 
     private final Scope scope;
@@ -70,6 +75,25 @@ final class Stage {
         scope.on(ProjectileHitEvent.class, EventPriority.LOWEST, e -> {
             if (e.getHitEntity() != null && e.getEntity().getScoreboardTags().contains(TAG)) e.setCancelled(true);
         });
+        if (!config.interactive()) return;
+        scope.on(PlayerAnimationEvent.class, EventPriority.MONITOR, e -> crowd(e.getPlayer(), Crowd::click));
+        // 聊天在异步线程，回到主线程再放
+        scope.on(AsyncChatEvent.class, EventPriority.LOWEST, e -> {
+            String said = PlainTextComponentSerializer.plainText().serialize(e.message()).toLowerCase(Locale.ROOT);
+            if (config.wishes().stream().anyMatch(w -> said.contains(w.toLowerCase(Locale.ROOT)))) {
+                scope.sync(() -> crowd(e.getPlayer(), Crowd::wish));
+            }
+        });
+    }
+
+    private interface CrowdAction {
+        void run(Crowd crowd, Player player, long now);
+    }
+
+    private void crowd(Player p, CrowdAction action) {
+        for (Run r : runs) {
+            if (r.crowd != null && p.getWorld() == r.show.world && (r.viewer == null || r.viewer.equals(p.getUniqueId()))) action.run(r.crowd, p, r.position());
+        }
     }
 
     /** 准备好、可以随时开始的演出，已占用沿途区块。不再需要时必须 release。 */
@@ -188,30 +212,44 @@ final class Stage {
         for (World w : Bukkit.getWorlds()) w.removePluginChunkTickets(scope.plugin());
     }
 
-    /** 判断客户端是否低于 1.21.4。没有安装 ViaVersion 时所有人都是新版本。 */
-    private static Predicate<Player> legacyClients() {
+    /** 玩家客户端的协议号，查不到时为 0。没有安装 ViaVersion 时所有人都和服务器同版本。 */
+    static ToIntFunction<Player> clientVersions() {
         var via = Bukkit.getPluginManager().getPlugin("ViaVersion");
-        if (via == null) return p -> false;
+        if (via == null) return p -> 0;
         try {
             ClassLoader loader = via.getClass().getClassLoader();
             Object api = loader.loadClass("com.viaversion.viaversion.api.Via").getMethod("getAPI").invoke(null);
             var version = loader.loadClass("com.viaversion.viaversion.api.ViaAPI").getMethod("getPlayerVersion", UUID.class);
             return p -> {
                 try {
-                    int v = (int) version.invoke(api, p.getUniqueId());
-                    return v > 0 && v < 769;
+                    return Math.max(0, (int) version.invoke(api, p.getUniqueId()));
                 } catch (ReflectiveOperationException e) {
-                    return false;
+                    return 0;
                 }
             };
         } catch (ReflectiveOperationException e) {
-            return p -> false;
+            return p -> 0;
         }
+    }
+
+    /** 客户端是否低于 1.21.4。 */
+    private static Predicate<Player> legacyClients() {
+        ToIntFunction<Player> version = clientVersions();
+        return p -> {
+            int v = version.applyAsInt(p);
+            return v > 0 && v < 769;
+        };
     }
 
     /** 倒计时阶段提前切到午夜，需要每 tick 调用；停止调用就会恢复。 */
     void darken(World world) {
         darkened.add(world);
+    }
+
+    /** 每 tick 给每人发多少个粒子包。一个包连同网络开销约 84 字节。 */
+    private int budget(int players) {
+        double share = config.maxMbps() * 1e6 / 8 / 20 / 84 / Math.max(1, players);
+        return (int) Math.max(20, Math.min(config.patternDotsPerTick(), share));
     }
 
     boolean busy() {
@@ -282,6 +320,25 @@ final class Stage {
         });
     }
 
+    private static FireworkEffect petal(Show.Petal p, int color) {
+        FireworkEffect.Builder f = FireworkEffect.builder().with(FireworkEffect.Type.valueOf(p.shape()))
+            .withColor(Color.fromRGB(color)).flicker(p.flicker()).trail(p.trail());
+        if (p.fade() != null) f.withFade(Color.fromRGB(p.fade()));
+        return f.build();
+    }
+
+    private static void ready(Firework f, Vec step, int ticks, List<FireworkEffect> fx, boolean silent) {
+        f.addScoreboardTag(TAG);
+        f.setPersistent(false);
+        f.setSilent(silent);
+        FireworkMeta meta = f.getFireworkMeta();
+        meta.addEffects(fx);
+        f.setFireworkMeta(meta);
+        f.setShotAtAngle(true); // 匀速直线，落点与编辑器一致
+        f.setVelocity(new Vector(step.x(), step.y(), step.z()));
+        f.setTicksToDetonate(ticks);
+    }
+
     final class Run {
         final Prepared show;
         final UUID viewer;
@@ -289,12 +346,17 @@ final class Stage {
         private final List<Firework> rockets = new ArrayList<>();
         private final List<PatternShow> patterns = new ArrayList<>();
         private final List<Tail> tails = new ArrayList<>();
+        private final Map<Ink, Long> inks = new java.util.LinkedHashMap<>();
+        private final Crowd crowd;
+        private Audience audience;
         private int next;
         int launched, dropped;
 
         private Run(Prepared show, long position, long skipBefore, UUID viewer) {
             this.show = show;
             this.viewer = viewer;
+            this.audience = new Audience(this);
+            this.crowd = show.plan.crowd() == null || !config.interactive() ? null : new Crowd(this, show.plan.crowd(), config);
             this.startNanos = System.nanoTime() - position * 1_000_000L;
             while (next < show.plan.events().size() && show.plan.events().get(next).ms() < skipBefore) next++;
         }
@@ -306,7 +368,7 @@ final class Stage {
         private boolean tick() {
             long now = position();
             List<Event> events = show.plan.events();
-            Audience audience = new Audience(this);
+            audience = new Audience(this);
             while (next < events.size() && events.get(next).ms() <= now) {
                 Event e = events.get(next);
                 long late = now - e.ms();
@@ -323,10 +385,12 @@ final class Stage {
                 }
                 next++;
             }
-            int[] left = {config.patternDotsPerTick()};
+            int[] left = {budget(audience.all.size())};
             tails.removeIf(t -> !t.tick(audience, left));
             patterns.removeIf(p -> p.tick(now, audience, left));
-            return next >= events.size() && patterns.isEmpty() && now >= show.plan.end();
+            inks.entrySet().removeIf(s -> s.getKey().tick((int) ((now - s.getValue()) / 50)));
+            if (crowd != null) crowd.tick(now, audience.all);
+            return next >= events.size() && patterns.isEmpty() && inks.isEmpty() && now >= show.plan.end();
         }
 
         private void fire(Event e, Audience audience) {
@@ -334,32 +398,24 @@ final class Stage {
             switch (e.type()) {
                 // 巨型和图案的升空火箭不带爆炸，爆炸由后面的事件负责
                 case ROCKET -> launch(at, e.step().rotate(show.yaw), e.ticks(),
-                    e.shell().kind() == Show.Kind.ROCKET ? effects(e.shell()) : List.of(), false, e, audience);
+                    e.shell().kind() == Show.Kind.ROCKET ? effects(e.shell()) : List.of(), false, e, 0, audience);
                 case CLUSTER -> {
                     for (int i = 0; i < e.shell().count(); i++) {
                         Vec d = Plan.cluster(e.shell(), i).rotate(show.yaw);
-                        launch(at.clone().add(d.x(), d.y(), d.z()), new Vec(0, 0, 0), e.ticks(), effects(e.shell()), true, e, audience);
+                        launch(at.clone().add(d.x(), d.y(), d.z()), new Vec(0, 0, 0), e.ticks(), effects(e.shell()), true, e, i, audience);
                     }
                 }
-                case GLYPH -> launch(at, new Vec(0, 0, 0), e.ticks(), List.of(FireworkEffect.builder()
-                    .with(FireworkEffect.Type.BALL).withColor(Color.fromRGB(e.dot().color())).build()), true, e, audience);
+                case GLYPH -> launch(at, e.step().rotate(show.yaw), e.ticks(), List.of(petal(e.shell().petal(), e.dot().color())), true, e, 0, audience);
                 case PATTERN -> patterns.add(new PatternShow(this, e));
+                case INK -> inks.put(new Ink(this, e), e.ms());
             }
             launched++;
         }
 
-        private void launch(Location at, Vec step, int ticks, List<FireworkEffect> fx, boolean silent, Event e, Audience audience) {
+        private void launch(Location at, Vec step, int ticks, List<FireworkEffect> fx, boolean silent, Event e, int part, Audience audience) {
             Firework rocket = show.world.spawn(at, Firework.class, f -> {
-                f.addScoreboardTag(TAG);
-                f.setPersistent(false);
-                f.setSilent(silent);
-                FireworkMeta meta = f.getFireworkMeta();
-                meta.addEffects(fx);
-                f.setFireworkMeta(meta);
-                f.setShotAtAngle(true); // 匀速直线，落点与编辑器一致
-                f.setVelocity(new Vector(step.x(), step.y(), step.z()));
-                f.setTicksToDetonate(ticks);
-                audience.restrict(f, e);
+                ready(f, step, ticks, fx, silent);
+                audience.restrict(f, e.detail(), e.index(), e.low().shows(part));
             });
             rockets.add(rocket);
             if (e.type() == Plan.Type.ROCKET && e.shell().tail() != null) {
@@ -368,13 +424,36 @@ final class Stage {
             spawnedThisTick++;
         }
 
-        private Location world(Vec v) {
+        /** 观众放的火箭，竖直升空，不计入演出的上限。 */
+        Firework crowdRocket(Location at, double speed, int ticks, List<FireworkEffect> fx) {
+            return show.world.spawn(at, Firework.class, f -> {
+                ready(f, new Vec(0, speed, 0), ticks, fx, true);
+                showOnly(f);
+            });
+        }
+
+        List<Player> viewers(Location at, Event e) {
+            return audience.near(at, e);
+        }
+
+        void light(List<Player> viewers, Location from, Location to, int life, Color color, int count, double blur) {
+            Stage.this.light(viewers, from, to, life, color, count, blur);
+        }
+
+        /** 只让看得到这场演出的人看到。 */
+        void showOnly(Entity entity) {
+            audience.restrict(entity, false, 0, true);
+        }
+
+        Location world(Vec v) {
             Vec r = v.rotate(show.yaw);
             return show.origin.clone().add(r.x(), r.y(), r.z());
         }
 
         private void finish() {
             rockets.forEach(Entity::remove);
+            if (crowd != null) crowd.close();
+            inks.keySet().forEach(Ink::close);
             rockets.clear();
             show.release();
             if (dropped > 0) {
@@ -386,35 +465,38 @@ final class Stage {
     /** 本 tick 谁能看到什么。 */
     private final class Audience {
         private final Run run;
-        private final List<Player> all = new ArrayList<>(), noDetail = new ArrayList<>(), halfDetail = new ArrayList<>(), off = new ArrayList<>();
+        private final List<Player> all = new ArrayList<>(), noDetail = new ArrayList<>(), halfDetail = new ArrayList<>(), low = new ArrayList<>(), off = new ArrayList<>();
 
         Audience(Run run) {
             this.run = run;
             if (run.viewer != null) {
                 Player p = Bukkit.getPlayer(run.viewer);
                 if (p != null) all.add(p);
+                // 试放时也按自己选的低画质来，方便对比
+                if (p != null && store.quality(p.getUniqueId().toString()).equals("low")) low.add(p);
                 return;
             }
             for (Player p : run.show.world.getPlayers()) {
                 switch (store.quality(p.getUniqueId().toString())) {
                     case "off" -> off.add(p);
-                    case "low" -> { all.add(p); noDetail.add(p); }
+                    case "low" -> { all.add(p); noDetail.add(p); low.add(p); }
                     case "mid" -> { all.add(p); halfDetail.add(p); }
                     default -> all.add(p);
                 }
             }
         }
 
-        void restrict(Entity entity, Event e) {
+        void restrict(Entity entity, boolean detail, int index, boolean forLow) {
             if (run.viewer != null) {
                 entity.setVisibleByDefault(false);
-                for (Player p : all) p.showEntity(scope.plugin(), entity);
+                for (Player p : all) if (forLow || !low.contains(p)) p.showEntity(scope.plugin(), entity);
                 return;
             }
             for (Player p : off) p.hideEntity(scope.plugin(), entity);
-            if (e.detail()) {
+            if (!forLow) for (Player p : low) p.hideEntity(scope.plugin(), entity);
+            if (detail) {
                 for (Player p : noDetail) p.hideEntity(scope.plugin(), entity);
-                if (e.index() % 2 == 0) for (Player p : halfDetail) p.hideEntity(scope.plugin(), entity);
+                if (index % 2 == 0) for (Player p : halfDetail) p.hideEntity(scope.plugin(), entity);
             }
         }
 
@@ -429,6 +511,7 @@ final class Stage {
         }
 
         boolean sees(Player p, Event e) {
+            if (e.low() == Show.Low.NONE && low.contains(p)) return false;
             return !e.detail() || !noDetail.contains(p) && !(e.index() % 2 == 0 && halfDetail.contains(p));
         }
     }
@@ -470,9 +553,24 @@ final class Stage {
         }
     }
 
+    /** 巨玉的声音：开头几声低沉的大响叠在一起，接一串错开的爆炸，最后是噼啪的闪烁声。 */
+    private record Boom(int tick, Sound sound, float volume, float pitch) {}
+
+    private static final List<Boom> BOOMS = List.of(
+        new Boom(0, Sound.ENTITY_FIREWORK_ROCKET_LARGE_BLAST, 1, 0.5f),
+        new Boom(0, Sound.ENTITY_FIREWORK_ROCKET_LARGE_BLAST_FAR, 1, 0.6f),
+        new Boom(2, Sound.ENTITY_FIREWORK_ROCKET_LARGE_BLAST, 0.9f, 0.7f),
+        new Boom(5, Sound.ENTITY_FIREWORK_ROCKET_BLAST, 0.8f, 0.8f),
+        new Boom(8, Sound.ENTITY_FIREWORK_ROCKET_LARGE_BLAST_FAR, 0.8f, 0.9f),
+        new Boom(12, Sound.ENTITY_FIREWORK_ROCKET_BLAST, 0.7f, 1),
+        new Boom(15, Sound.ENTITY_FIREWORK_ROCKET_BLAST_FAR, 0.7f, 0.8f),
+        new Boom(20, Sound.ENTITY_FIREWORK_ROCKET_LARGE_BLAST_FAR, 0.6f, 1.1f),
+        new Boom(26, Sound.ENTITY_FIREWORK_ROCKET_TWINKLE, 0.8f, 1),
+        new Boom(36, Sound.ENTITY_FIREWORK_ROCKET_TWINKLE_FAR, 0.7f, 0.9f));
+
     /** 粒子图案：每个点先飞入，再停留或旋转，最后飞出。每个点只在需要时发送一次，由客户端负责移动。 */
     private final class PatternShow {
-        private static final int STILL_TICKS = 40, SPIN_TICKS = 10, OVERLAP = 4, STEP = 4, TWINKLE_TICKS = 6;
+        private static final int STILL_TICKS = 40, SPIN_TICKS = 10, OVERLAP = 4, STEP = 4, TWINKLE_TICKS = 6, EMBER_TICKS = 14;
         private final Run run;
         private final Event event;
         private final Shell shell;
@@ -482,7 +580,10 @@ final class Stage {
         private final int[] due, stage;
         private final double cosLean, sinLean;
         private int cursor;
-        private boolean boomed;
+        private final boolean ember;
+        /** 保留多少比例的光点，-1 表示还没确定。人多带宽紧时变小。 */
+        private double keep = -1;
+        private int booms;
 
         PatternShow(Run run, Event event) {
             this.run = run;
@@ -490,7 +591,8 @@ final class Stage {
             this.shell = event.shell();
             this.center = run.world(event.from());
             this.enter = Math.max(1, (int) Math.round(shell.enter() * 20));
-            this.holdEnd = enter + (int) Math.round((shell.reveal() + shell.hold()) * 20);
+            this.ember = shell.in() == null && shell.streak() && shell.hold() <= 0;
+            this.holdEnd = enter + (int) Math.round((shell.reveal() + shell.hold()) * 20) + (ember ? EMBER_TICKS : 0);
             this.end = holdEnd + (shell.out() != null ? (int) Math.ceil(shell.exit() * 20) : shell.to().isEmpty() ? 0 : 10);
             int n = shell.dots().size();
             this.due = new int[n];
@@ -546,17 +648,22 @@ final class Stage {
 
         /** 内置进出场的一小段：从现在的位置飞到 STEP tick 之后的位置，返回下一段的时刻。 */
         private int hop(int i, int t, Color color, List<Player> viewers) {
-            double glow = glow(i, t + STEP / 2.0);
-            if (glow <= 0.04) return t + STEP / 2;
             boolean bursting = shell.in() == Show.In.BURST && t < holdEnd;
-            if (bursting) color = mix(Color.WHITE, color, Math.min(1, 3.0 * (t - start(i)) / enter));
+            // 刚炸开时飞得快，要密一些；后面变慢，拉长间隔省流量
+            double u = (double) (t - start(i)) / enter;
+            int step = bursting ? u < 0.35 ? STEP : STEP * 2 : shell.out() == Show.Out.FALL && t >= holdEnd ? STEP + 2 : STEP;
+            double glow = glow(i, t + step / 2.0);
+            if (glow <= 0.04) return t + STEP / 2;
+            if (shell.fade() != null) color = mix(color, Color.fromRGB(shell.fade()), Math.clamp((u - 0.3) / 0.6, 0, 1));
+            if (bursting) color = mix(Color.WHITE, color, Math.min(1, 6 * u));
             else if (shell.twinkle() && t >= holdEnd) {
-                if (Math.random() < 0.4) return t + STEP;
+                if (Math.random() < 0.4) return t + step;
                 if (Math.random() < 0.3) color = Color.WHITE;
             }
-            light(viewers, at(i, t), at(i, t + STEP), shell.streak() ? STEP * 3 : STEP + 2, mix(NIGHT, color, glow),
-                shell.streak() ? 3 : 2, shell.streak() ? 0.3 : 0.12);
-            return t + STEP;
+            // 光丝：寿命远长于间隔，前后几段叠在一起连成线
+            light(viewers, at(i, t), at(i, t + step), shell.streak() ? step + STEP * 3 : step + 2, mix(NIGHT, color, glow),
+                shell.streak() ? 3 : 2, shell.streak() ? 0.18 : 0.12);
+            return t + step;
         }
 
         private Location world(Vec v) {
@@ -570,13 +677,12 @@ final class Stage {
             if (t >= end) return true;
             List<Player> viewers = audience.near(center, event);
             if (viewers.isEmpty()) return false;
+            // 原地渐显的文字、LOGO、星空不减，否则看不清
+            if (keep < 0) keep = shell.in() == Show.In.FADE ? 1 : Math.clamp(budget(audience.all.size()) / 150.0, 0.4, 1);
             boolean leaving = t >= holdEnd;
-            if (shell.boom() && !boomed) {
-                boomed = true;
-                for (Player p : viewers) {
-                    p.playSound(p, Sound.ENTITY_LIGHTNING_BOLT_THUNDER, SoundCategory.AMBIENT, 1, 0.6f);
-                    p.playSound(p, Sound.ENTITY_GENERIC_EXPLODE, SoundCategory.AMBIENT, 1, 0.5f);
-                }
+            while (shell.boom() && booms < BOOMS.size() && t >= BOOMS.get(booms).tick()) {
+                Boom b = BOOMS.get(booms++);
+                for (Player p : viewers) p.playSound(p, b.sound(), SoundCategory.AMBIENT, b.volume(), b.pitch());
             }
             for (int k = 0; k < n; k++) {
                 int i = (cursor + k) % n;
@@ -584,6 +690,7 @@ final class Stage {
                     cursor = i;
                     break;
                 }
+                if (keep < 1 && i * 0.618034 % 1 >= keep) continue;
                 Color color = Color.fromRGB(shell.dots().get(i).color());
                 if (leaving && shell.out() != null) {
                     // 渐隐途中 due 可能还停在停留段，从退场开始重新排，并错开到不同 tick
@@ -615,7 +722,15 @@ final class Stage {
                     Location from = shell.from().isEmpty() ? center : world(shell.from().get(i));
                     boolean hold = shell.hold() > 0;
                     light(viewers, from, at(i, t + life), life + (hold ? 1 : 0), color, 2, 0.12);
-                    due[i] = hold ? t + life : Integer.MAX_VALUE;
+                    due[i] = hold || ember ? t + life : Integer.MAX_VALUE;
+                    // 半程再留一点光，看起来是一条线而不是一个点
+                    if (ember) {
+                        left[0]--;
+                        light(viewers, from, from.clone().add(at(i, t + life)).multiply(0.5), life, mix(NIGHT, color, 0.7), 1, 0.1);
+                    }
+                } else if (ember) {
+                    light(viewers, at(i, t), at(i, t).subtract(0, 1.6, 0), EMBER_TICKS, mix(NIGHT, color, 0.45), 1, 0.1);
+                    due[i] = Integer.MAX_VALUE;
                 } else {
                     // 第一次停留的时长错开，避免所有点挤在同一 tick 刷新
                     int step = shell.spin() != 0 ? SPIN_TICKS : STILL_TICKS;

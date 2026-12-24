@@ -19,7 +19,7 @@ import org.bukkit.entity.Player;
 
 /**
  * 燃放时把世界切到午夜并锁定，放完恢复时间流动，从午夜接着走。
- * 只给自己看的试放只改那名玩家看到的时间。
+ * 只给自己看的试放只改那名玩家看到的时间，放完还原成世界时间。
  */
 final class Night {
     private static final long MIDNIGHT = 18000;
@@ -78,8 +78,8 @@ final class Night {
         viewers.removeIf(id -> {
             if (privately.contains(id)) return false;
             Player p = Bukkit.getPlayer(id);
-            // 从午夜接着走；重新进服或公开燃放时回到世界时间
-            if (p != null) p.setPlayerTime(MIDNIGHT - p.getWorld().getTime(), true);
+            // 必须还原成世界时间：留下个人偏移会让这名玩家的昼夜一直和别人不同
+            if (p != null) p.resetPlayerTime();
             return true;
         });
     }
