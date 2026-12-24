@@ -22,8 +22,8 @@ import org.bukkit.entity.Player;
 /** 核心入口：组装各部分并处理命令。 */
 public final class Core implements CoreModule {
     static final String ADMIN = "jinkrafireworks.admin";
-    static final String VERSION = "1.9.1";
-    private static final Map<String, String> TIERS = Map.of("高", "high", "中", "mid", "低", "low", "关", "off");
+    static final String VERSION = "1.9.2";
+    static final Map<String, String> TIERS = Map.of("高", "high", "中", "mid", "低", "low", "关", "off");
     private Scope scope;
     private Store store;
     private Config config;
@@ -53,7 +53,7 @@ public final class Core implements CoreModule {
         }
         store = new Store(dir, scope.log());
         guide = new Guide(scope, store, config);
-        help = new Help(scope, guide::dialogs, this::command);
+        help = new Help(scope, store, guide);
         announcer = new Announcer(scope, config, store, guide);
         stage = new Stage(scope, store, config, announcer);
         placer = new Placer(scope, store);
