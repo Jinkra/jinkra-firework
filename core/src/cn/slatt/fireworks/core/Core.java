@@ -22,13 +22,14 @@ import org.bukkit.entity.Player;
 /** 核心入口：组装各部分并处理命令。 */
 public final class Core implements CoreModule {
     static final String ADMIN = "jinkrafireworks.admin";
-    static final String VERSION = "1.9.0";
+    static final String VERSION = "1.9.1";
     private static final Map<String, String> TIERS = Map.of("高", "high", "中", "mid", "低", "low", "关", "off");
     private Scope scope;
     private Store store;
     private Config config;
     private Announcer announcer;
     private Guide guide;
+    private Help help;
     private Stage stage;
     private Placer placer;
     private Timetable timetable;
@@ -52,6 +53,7 @@ public final class Core implements CoreModule {
         }
         store = new Store(dir, scope.log());
         guide = new Guide(scope, store, config);
+        help = new Help(scope, guide::dialogs, this::command);
         announcer = new Announcer(scope, config, store, guide);
         stage = new Stage(scope, store, config, announcer);
         placer = new Placer(scope, store);
@@ -142,14 +144,10 @@ public final class Core implements CoreModule {
                 quality(sender, args);
             } else if (sub.equals("info")) {
                 sender.sendRichMessage("<gold>Jinkra Firework</gold> v" + VERSION + "\n<gray>作者：</gray>Jinkra");
+            } else if (sub.equals("help")) {
+                help.show(sender, args.length < 2 ? "1" : args[1]);
             } else if (!sender.hasPermission(ADMIN)) {
-                if (!sub.equals("help")) throw new IllegalArgumentException("没有权限，这个指令只有 OP 能用");
-                sender.sendRichMessage("""
-                    <gold>Jinkra Firework</gold>
-                    /jfw check <gray>检测画面设置适不适合看烟花</gray>
-                    /jfw check off <gray>关闭检测面板</gray>
-                    /jfw quality 高|中|低|关 <gray>自己看到的烟花画质，默认中；电脑卡就选低，会少放一些烟花</gray>
-                    /jfw info <gray>插件信息</gray>""");
+                throw new IllegalArgumentException("没有权限，这个指令只有 OP 能用");
             } else {
                 admin(sender, sub, args);
             }
@@ -221,30 +219,7 @@ public final class Core implements CoreModule {
                     sender.sendRichMessage("正在燃放 " + r.show.id + "：第 " + r.position() / 1000 + " 秒，已放 " + r.launched + "，跳过 " + r.dropped);
                 }
             }
-            default -> sender.sendRichMessage("""
-                <gold>Jinkra Firework 帮助</gold>
-                <yellow>编排</yellow>
-                /jfw web <gray>编辑器链接（编排烟花、烟花字、LOGO）</gray>
-                /jfw list <gray>演出列表</gray>
-                /jfw place ID <gray>选点和朝向</gray>
-                /jfw face ID [角度] <gray>站在观众位置看向烟花输入，让文字正对你</gray>
-                /jfw preview ID <gray>查看已选的范围</gray>
-                <yellow>燃放</yellow>
-                /jfw test ID [从第几秒] <gray>只给自己看</gray>
-                /jfw play ID [从第几秒] <gray>立即放给所有人</gray>
-                /jfw countdown ID [秒数] <gray>全局播报倒计时后燃放，默认 10 秒</gray>
-                /jfw tips <gray>检测所有人的画面设置，不合格的弹出面板</gray>
-                /jfw check [off] <gray>给自己打开或关闭面板，所有人可用</gray>
-                /jfw stop [ID] <gray>立即停止；不带 ID 时也取消倒计时</gray>
-                <yellow>定时</yellow>
-                /jfw schedule ID 2027-01-01 00:00:00 [launch] <gray>定时，默认首爆对准，launch 为升空对准</gray>
-                /jfw schedule list <gray>查看定时</gray>
-                /jfw unschedule 编号 <gray>取消定时</gray>
-                <yellow>其他</yellow>
-                /jfw status <gray>负载</gray>
-                /jfw quality 高|中|低|关 <gray>自己的画质</gray>
-                /jfw info <gray>插件信息</gray>
-                /jfw reload [--force] <gray>热重载</gray>""");
+            default -> help.show(sender, "1");
         }
     }
 
@@ -295,9 +270,11 @@ public final class Core implements CoreModule {
         boolean admin = sender.hasPermission(ADMIN);
         if (args.length == 1) {
             options = admin ? Stream.of("web", "list", "place", "face", "preview", "test", "play", "countdown", "tips", "stop", "schedule", "unschedule",
-                "status", "quality", "check", "info", "reload", "help") : Stream.of("check", "quality", "info");
+                "status", "quality", "check", "info", "reload", "help") : Stream.of("check", "quality", "info", "help");
         } else if (args[0].equals("check") && args.length == 2) {
             options = Stream.of("off");
+        } else if (args[0].equals("help") && args.length == 2) {
+            options = Help.pages();
         } else if (args[0].equals("quality") && args.length == 2) {
             options = Stream.of("高", "中", "低", "关");
         } else if (admin && args.length == 2) {

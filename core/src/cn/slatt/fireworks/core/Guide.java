@@ -47,7 +47,7 @@ final class Guide {
     static final long CLEAR_MS = 12_000;
 
 /** 1.19.4 起才有悬浮文字，1.21.2 起客户端才上报粒子设置。 */
-    private static final int PANEL_VERSION = 762, PARTICLE_VERSION = 768, CLOUD_VERSION = 774;
+    private static final int PANEL_VERSION = 762, PARTICLE_VERSION = 768, DIALOG_VERSION = 771, CLOUD_VERSION = 774;
 
     private static final MiniMessage MM = MiniMessage.miniMessage();
     // 尺寸单位是格，原点在面板正中，面板离眼睛 DISTANCE 格；贴着墙时整体等比缩小
@@ -190,6 +190,12 @@ final class Guide {
     boolean panel(Player p) {
         int v = version.applyAsInt(p);
         return !bedrock(p) && (v == 0 || v >= PANEL_VERSION);
+    }
+
+    /** 这个客户端能不能显示原版对话框（1.21.6 起）。 */
+    boolean dialogs(Player p) {
+        int v = version.applyAsInt(p);
+        return !bedrock(p) && (v == 0 || v >= DIALOG_VERSION);
     }
 
     /** 这个玩家还看得到云，需要自己关。 */
