@@ -22,7 +22,7 @@ import org.bukkit.entity.Player;
 /** 核心入口：组装各部分并处理命令。 */
 public final class Core implements CoreModule {
     static final String ADMIN = "jinkrafireworks.admin";
-    static final String VERSION = "1.9.2";
+    static final String VERSION = "1.9.5";
     static final Map<String, String> TIERS = Map.of("高", "high", "中", "mid", "低", "low", "关", "off");
     private Scope scope;
     private Store store;
@@ -53,7 +53,7 @@ public final class Core implements CoreModule {
         }
         store = new Store(dir, scope.log());
         guide = new Guide(scope, store, config);
-        help = new Help(scope, store, guide);
+        help = new Help(scope, store, guide, config.edition());
         announcer = new Announcer(scope, config, store, guide);
         stage = new Stage(scope, store, config, announcer);
         placer = new Placer(scope, store);
@@ -143,7 +143,7 @@ public final class Core implements CoreModule {
             } else if (sub.equals("quality")) {
                 quality(sender, args);
             } else if (sub.equals("info")) {
-                sender.sendRichMessage("<gold>Jinkra Firework</gold> v" + VERSION + "\n<gray>作者：</gray>Jinkra");
+                help.info(sender);
             } else if (sub.equals("help")) {
                 help.show(sender, args.length < 2 ? "1" : args[1]);
             } else if (!sender.hasPermission(ADMIN)) {
@@ -164,7 +164,9 @@ public final class Core implements CoreModule {
         String tier = args.length < 2 ? null : TIERS.getOrDefault(args[1], args[1]);
         if (tier == null || !TIERS.containsValue(tier)) throw new IllegalArgumentException("用法：/jfw quality 高|中|低|关");
         store.quality(p.getUniqueId().toString(), tier);
-        p.sendRichMessage("<green>烟花画质已设为 " + args[1]);
+        // 从帮助卡片点过来的：重发卡片盖住原来的位置，看起来像原地选中
+        if (args.length == 3 && args[2].equals("card")) help.show(p, "1");
+        else p.sendRichMessage("<green>烟花画质已设为 " + args[1]);
     }
 
     private void admin(CommandSender sender, String sub, String[] args) throws IOException {

@@ -9,7 +9,7 @@ import org.bukkit.configuration.file.YamlConfiguration;
 record Config(int port, int publicPort, String publicAddress, String webUser, int maxRockets, int maxPerTick, int patternDotsPerTick, double maxMbps, double viewDistance,
               double softMspt, double hardMspt,
               boolean broadcast, String prefix, List<Integer> countdown, List<Integer> tips, boolean midnight, boolean interactive,
-              List<String> wishes, String rollTitle) {
+              List<String> wishes, String rollTitle, String edition) {
     private static final String DEFAULT = """
         # 改完执行 /jfw reload 生效
 
@@ -54,6 +54,9 @@ record Config(int port, int publicPort, String publicAddress, String webUser, in
         wish-words: ["新年快乐", "跨年快乐", "元旦快乐", "happy new year"]
         # 点名开始时屏幕上的字
         roll-title: "今晚，和你一起看烟花的人"
+
+        # 显示在帮助和插件信息标题后面的字，例如给某个团队的定制版。留空不显示
+        edition: ""
         """;
 
     static Config load(Path dir) throws IOException {
@@ -75,6 +78,6 @@ record Config(int port, int publicPort, String publicAddress, String webUser, in
             y.getBoolean("midnight", true), y.getBoolean("interactive", true),
             y.contains("wish-words") ? y.getStringList("wish-words").stream().map(String::strip).filter(w -> !w.isEmpty()).toList()
                 : List.of("新年快乐", "跨年快乐", "元旦快乐", "happy new year"),
-            y.getString("roll-title", "今晚，和你一起看烟花的人"));
+            y.getString("roll-title", "今晚，和你一起看烟花的人"), y.getString("edition", "").strip());
     }
 }

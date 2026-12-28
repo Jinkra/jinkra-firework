@@ -54,16 +54,18 @@ final class Help {
             new Item("reload", "[--force]", "重新加载", "更换核心或改完配置后执行；正在燃放时要加 --force", true, false))));
 
     private static final MiniMessage MM = MiniMessage.miniMessage();
-    private static final String KEY = "jinkrafireworks";
+    private static final String KEY = "jinkrafireworks", HOME = "jinkra.slatt.cn", SOURCE = "github.com/Jinkra/jinkra-firework";
     private static final String RULE = "<st><gradient:#ffcf5c:#ff5fa8>" + " ".repeat(68) + "</gradient></st>";
     private static final int ROWS = PAGES.stream().mapToInt(g -> g.items.size()).max().orElseThrow();
 
     private final Store store;
     private final Guide guide;
+    private final String title;
 
-    Help(Scope scope, Store store, Guide guide) {
+    Help(Scope scope, Store store, Guide guide, String edition) {
         this.store = store;
         this.guide = guide;
+        title = "<gradient:#ffcf5c:#ff5fa8><bold>Jinkra Firework</bold></gradient> <gray>金坷垃粒子烟花插件</gray>" + (edition.isEmpty() ? "" : " <#ffcf5c>" + edition + "</#ffcf5c>");
         // 新客户端翻页走自定义点击而不是指令：连续快速翻页不会被当成刷屏踢出
         scope.on(PlayerCustomClickEvent.class, EventPriority.NORMAL, e -> {
             Key key = e.getIdentifier();
@@ -83,7 +85,7 @@ final class Help {
             card(p, Integer.parseInt(page) - 1);
             return;
         }
-        List<String> lines = new ArrayList<>(List.of("<gold>Jinkra Firework 帮助</gold>"));
+        List<String> lines = new ArrayList<>(List.of(title));
         for (Page g : PAGES) {
             lines.add("<yellow>" + g.name);
             for (Item i : g.items) lines.add(MM.escapeTags(i.usage()) + " <gray>" + i.what + "：" + i.tip + "</gray>");
@@ -91,11 +93,31 @@ final class Help {
         sender.sendRichMessage(String.join("<newline><reset>", lines));
     }
 
-    /** 每一页行数相同，翻页时新卡片正好盖住旧卡片的位置，看起来像原地换页。总共 9 行，不打开聊天栏也能看全。 */
+    /** 插件信息。网址直接写出来，点不了聊天文字的客户端和控制台也能照着输入。 */
+    void info(CommandSender sender) {
+        List<String> lines = new ArrayList<>(List.of(
+            title,
+            "<#ffe08a>当前版本</#ffe08a>  <#5dff9b>v" + Core.VERSION + "</#5dff9b>",
+            "<#ffe08a>插件作者</#ffe08a>  <white>Jinkra",
+            site("作者主页", HOME), site("开源仓库", SOURCE)));
+        if (sender instanceof Player) {
+            lines.add("<click:run_command:'/jfw help'>" + hover("打开帮助", "<#7ad7ff>[查看帮助]</#7ad7ff>") + "</click>");
+            lines.addFirst(RULE);
+            lines.add(RULE);
+        }
+        sender.sendRichMessage(String.join("<newline><reset>", lines));
+    }
+
+    private static String site(String what, String address) {
+        return "<click:open_url:'https://" + address + "'>" + hover("点一下，在浏览器里打开", "<#ffe08a>" + what + "</#ffe08a>  <#7ad7ff><u>" + address + "</u></#7ad7ff>") + "</click>";
+    }
+
+    /** 每一页行数相同，翻页时新卡片正好盖住旧卡片的位置，看起来像原地换页。总共 11 行，不打开聊天栏时只有最上面的装饰线看不到。 */
     private void card(Player p, int n) {
         List<String> lines = new ArrayList<>();
         lines.add(RULE);
-        StringBuilder tabs = new StringBuilder("<gradient:#ffcf5c:#ff5fa8><bold>Jinkra Firework</bold></gradient>  ");
+        lines.add(title);
+        StringBuilder tabs = new StringBuilder("<#ffe08a>分类：</#ffe08a>");
         for (int k = 0; k < PAGES.size(); k++) {
             String name = PAGES.get(k).name;
             tabs.append(k == n ? " <#ffcf5c><bold>[" + name + "]</bold></#ffcf5c>" : " " + turn(k, "<gray>[" + name + "]</gray>"));
@@ -121,13 +143,13 @@ final class Help {
             + hover(tip + (i.run ? "<newline><#5dff9b>点一下就执行" : "<newline><#7ad7ff>点一下填进输入框，确认后再发送"), text) + "</click>";
     }
 
-    /** 画质四档直接点选，当前这一档高亮。 */
+    /** 画质四档直接点选，当前这一档高亮，点完马上刷新。 */
     private String tiers(Player p) {
         String now = store.quality(p.getUniqueId().toString());
         StringBuilder b = new StringBuilder();
         for (String t : List.of("高", "中", "低", "关")) {
             b.append(' ').append(Core.TIERS.get(t).equals(now) ? hover("现在用的就是这一档", "<#5dff9b><bold>[" + t + "]</bold></#5dff9b>")
-                : "<click:run_command:'/jfw quality " + t + "'>" + hover("改成“" + t + "”", "<gray>[" + t + "]</gray>") + "</click>");
+                : "<click:run_command:'/jfw quality " + t + " card'>" + hover("改成“" + t + "”", "<gray>[" + t + "]</gray>") + "</click>");
         }
         return b.toString();
     }
